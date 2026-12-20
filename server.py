@@ -15,6 +15,7 @@ and the agent's browser) see the same path and markers in real time.
 import http.server
 import json
 import math
+import os
 import queue
 import socketserver
 import sys
@@ -23,7 +24,7 @@ import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).parent
-sys.path.insert(0, "/root/acore-data")
+sys.path.insert(0, os.environ.get("ACORE_DATA_REPO", str(Path.home() / "acore-data")))
 
 from core.terrain import coords  # noqa: E402
 from core.terrain.area_map import Bounds, collect_mesh  # noqa: E402
