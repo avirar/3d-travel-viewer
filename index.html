@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>3D travel path viewer</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#101418;font-family:Helvetica,Arial,sans-serif}
+  #ui{position:fixed;top:8px;left:8px;background:rgba(16,20,24,.88);color:#e6edf3;padding:10px 12px;
+      border:1px solid #30363d;border-radius:6px;font-size:12px;z-index:10;max-width:300px}
+  #ui label{display:block;margin:3px 0;cursor:pointer}
+  #ui h3{margin:0 0 6px;font-size:13px}
+  #ui .row{margin-top:8px;border-top:1px solid #30363d;padding-top:6px}
+  #ui button,#ui select,#ui input{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:4px;
+      padding:3px 8px;font-size:12px;cursor:pointer;margin:2px 2px 2px 0}
+  #ui button.active{background:#1f6feb;border-color:#1f6feb}
+  #hint{position:fixed;bottom:8px;left:8px;color:#8b949e;font-size:11px;z-index:10}
+  #shared{position:fixed;top:8px;right:8px;background:rgba(16,20,24,.88);color:#7ee787;padding:8px 12px;
+      border:1px solid #30363d;border-radius:6px;font-size:12px;z-index:10}
+  #notes{position:fixed;top:48px;right:8px;background:rgba(16,20,24,.88);color:#e6edf3;padding:8px 12px;
+      border:1px solid #30363d;border-radius:6px;font-size:12px;z-index:10;max-width:280px}
+</style>
+</head>
+<body>
+<div id="ui">
+  <h3>3D travel path viewer</h3>
+  <label><input type="checkbox" id="tTerrain" checked> terrain</label>
+  <label><input type="checkbox" id="tNav" checked> navmesh</label>
+  <label><input type="checkbox" id="tWmo" checked> VMAP / WMO</label>
+  <label><input type="checkbox" id="tNodes" checked> travel nodes</label>
+  <div class="row">
+    map <input id="map" type="number" value="0" style="width:56px"><br>
+    centre x <input id="cx" type="number" value="-8800" style="width:64px">
+    y <input id="cy" type="number" value="0" style="width:64px"><br>
+    size <input id="size" type="number" value="600" style="width:64px"> yd
+    <button id="load">load scene</button>
+  </div>
+  <div class="row">
+    medium <select id="medium"><option value="air">air (flight)</option><option value="swim">swim</option></select>
+    cell <input id="cell" type="number" value="2" step="0.5" style="width:44px">
+    clearance <input id="clearance" type="number" value="0.5" step="0.1" style="width:44px"><br>
+    <button id="pick" class="active">pick A then B</button>
+    <button id="generate">generate</button>
+    <button id="clear">clear path</button>
+  </div>
+  <div class="row">A <span id="aLabel">—</span><br>B <span id="bLabel">—</span></div>
+  <div id="pathinfo" style="margin-top:6px;color:#8b949e"></div>
+  <div class="row">
+    annotate picked B: <input id="noteText" placeholder="issue at this point" style="width:150px">
+    <button id="annotate">add note</button>
+  </div>
+</div>
+<div id="shared">shared session: <span id="conn">connecting…</span></div>
+<div id="notes"></div>
+<div id="hint">drag=orbit, wheel=zoom, right-drag=pan. Click terrain to pick A, then B. Paths and notes are broadcast to all open viewers.</div>
+<script src="lib/three.min.js"></script>
+<script src="lib/OrbitControls.js"></script>
+<script>
+// WoW z-up -> three y-up: world +Y (north) -> -Z3 (as in wg_viewer).
+const to3 = (x,y,z)=> new THREE.Vector3(x, z, -y);
+const toW = (p)=> [p.x, -p.z, p.y];
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101418);
+const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.5, 20000);
+camera.position.set(-8800, 400, -200);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const ctrl = new THREE.OrbitControls(camera, renderer.domElement);
+ctrl.target.copy(camera.position).add(new THREE.Vector3(0,-200,0));
+const gTerrain = new THREE.Group(), gNav = new THREE.Group(), gWmo = new THREE.Group(), gNodes = new THREE.Group();
+scene.add(gTerrain, gNav, gWmo, gNodes);
+let terrainMesh = null, pickTargets = [];
+let A = null, B = null, pathLine = null;
+
+addEventListener('resize', ()=>{ camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+async function loadJSON(url){ const r=await fetch(url); if(!r.ok) throw new Error(url+': '+r.status); return r.json(); }
+
+function buildTerrain(t){
+  gTerrain.clear(); pickTargets = pickTargets.filter(m=>m!==terrainMesh);
+  const {step,minx,miny,nx,ny,grid}=t;
+  const pos=[], idx=[];
+  for(let iy=0; iy<ny; iy++) for(let ix=0; ix<nx; ix++){
+    const v=to3(minx+ix*step, miny+iy*step, grid[iy][ix]); pos.push(v.x,v.y,v.z);
+  }
+  for(let iy=0; iy<ny-1; iy++) for(let ix=0; ix<nx-1; ix++){
+    const a=iy*nx+ix, b=a+1, c=a+nx, d=c+1; idx.push(a,c,b, b,c,d);
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
+  g.setIndex(idx); g.computeVertexNormals();
+  terrainMesh=new THREE.Mesh(g, new THREE.MeshLambertMaterial({color:0x6b6353}));
+  terrainMesh.visible = document.getElementById('tTerrain').checked;
+  gTerrain.add(terrainMesh); pickTargets.push(terrainMesh);
+}
+
+function buildNavmesh(n){
+  gNav.clear();
+  const pos=[], idx=[]; let base=0;
+  for(const poly of n.polys){
+    if(poly.length<3) continue;
+    for(const p of poly){ const v=to3(p[0],p[1],p[2]); pos.push(v.x,v.y,v.z); }
+    for(let i=1;i<poly.length-1;i++) idx.push(base, base+i, base+i+1);
+    base+=poly.length;
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
+  g.setIndex(idx); g.computeVertexNormals();
+  const mesh=new THREE.Mesh(g, new THREE.MeshBasicMaterial({color:0x2ea043, transparent:true, opacity:.35,
+        side:THREE.DoubleSide, depthWrite:false}));
+  mesh.visible = document.getElementById('tNav').checked;
+  gNav.add(mesh);
+}
+
+function buildWmo(tris){
+  gWmo.clear();
+  const pos=[], idx=[]; let base=0;
+  for(const tri of tris){
+    for(const p of tri){ const v=to3(p[0],p[1],p[2]); pos.push(v.x,v.y,v.z); }
+    idx.push(base, base+1, base+2); base+=3;
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
+  g.setIndex(idx); g.computeVertexNormals();
+  const mesh=new THREE.Mesh(g, new THREE.MeshBasicMaterial({color:0x9e6a03, wireframe:true,
+        transparent:true, opacity:.5, side:THREE.DoubleSide}));
+  mesh.visible = document.getElementById('tWmo').checked;
+  gWmo.add(mesh);
+}
+
+function buildNodes(nodes){
+  gNodes.clear();
+  const geo = new THREE.SphereGeometry(2, 8, 8);
+  const mat = new THREE.MeshBasicMaterial({color:0xffd166});
+  for(const n of nodes||[]){
+    const m = new THREE.Mesh(geo, mat);
+    m.position.copy(to3(n.x, n.y, n.z)); m.userData = n;
+    gNodes.add(m);
+  }
+  gNodes.visible = document.getElementById('tNodes').checked;
+}
+
+async function loadScene(){
+  const map = +document.getElementById('map').value;
+  const cx = +document.getElementById('cx').value, cy = +document.getElementById('cy').value;
+  const half = +document.getElementById('size').value/2;
+  document.getElementById('pathinfo').textContent = 'loading scene…';
+  const s = await loadJSON(`/scene?map=${map}&minx=${cx-half}&miny=${cy-half}&maxx=${cx+half}&maxy=${cy+half}`);
+  buildTerrain(s.terrain); buildNavmesh(s.navmesh); buildWmo(s.wmo||[]); buildNodes(s.nodes);
+  ctrl.target.copy(to3(cx, s.terrain.grid[Math.floor(s.terrain.ny/2)][Math.floor(s.terrain.nx/2)] || 0, cy));
+  camera.position.copy(ctrl.target).add(new THREE.Vector3(0, 500, 0));
+  document.getElementById('pathinfo').textContent =
+    `${s.navmesh.polys.length} polys, ${(s.wmo||[]).length} WMO tris, ${s.nodes.length} nodes`;
+}
+
+function drawPath(out){
+  if(pathLine) scene.remove(pathLine);
+  pathLine = null;
+  if(!out || !out.ok || !out.points.length) {
+    document.getElementById('pathinfo').textContent = out ? `FAILED: ${out.error||'no path'}` : 'cleared';
+    return;
+  }
+  const pts = out.points.map(p=>to3(p[0],p[1],p[2]));
+  const g = new THREE.BufferGeometry().setFromPoints(pts);
+  pathLine = new THREE.Line(g, new THREE.LineBasicMaterial({
+    color: out.medium==='swim' ? 0x38bdf8 : 0x22d3ee, linewidth: 2}));
+  scene.add(pathLine);
+  for(const p of pts){
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(1.2, 8, 8),
+      new THREE.MeshBasicMaterial({color:0xfacc15}));
+    dot.position.copy(p); scene.add(dot); pathLine.userData.dots = (pathLine.userData.dots||[]).concat(dot);
+  }
+  document.getElementById('pathinfo').textContent =
+    `${out.medium} ${out.points.length} pts, ${out.distance} yd, expanded ${out.expanded}${out.direct?', direct':''}`;
+}
+
+async function generate(){
+  if(!A || !B) return;
+  const q = new URLSearchParams({map: document.getElementById('map').value,
+    x1:A[0], y1:A[1], z1:A[2], x2:B[0], y2:B[1], z2:B[2],
+    medium: document.getElementById('medium').value,
+    cell: document.getElementById('cell').value,
+    clearance: document.getElementById('clearance').value});
+  const r = await fetch('/path3d?'+q); const out = await r.json();
+  drawPath(out);
+}
+
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
+renderer.domElement.addEventListener('click', (e)=>{
+  if(!document.getElementById('pick').classList.contains('active')) return;
+  mouse.set((e.clientX/innerWidth)*2-1, -(e.clientY/innerHeight)*2+1);
+  ray.setFromCamera(mouse, camera);
+  const hits = ray.intersectObjects(pickTargets, false);
+  if(!hits.length) return;
+  const w = toW(hits[0].point);
+  if(!A || (A && B)) { A = w; B = null; document.getElementById('bLabel').textContent='—'; }
+  else { B = w; }
+  document.getElementById('aLabel').textContent = A ? A.map(v=>v.toFixed(1)).join(', ') : '—';
+  document.getElementById('bLabel').textContent = B ? B.map(v=>v.toFixed(1)).join(', ') : '—';
+  if(A && B) generate();
+});
+
+document.getElementById('load').onclick = loadScene;
+document.getElementById('pick').onclick = (e)=> e.target.classList.toggle('active');
+document.getElementById('generate').onclick = generate;
+document.getElementById('clear').onclick = ()=>{ A=B=null; drawPath(null); };
+document.getElementById('tTerrain').onchange = e=> terrainMesh && (terrainMesh.visible=e.target.checked);
+document.getElementById('tNav').onchange = e=> gNav.children.forEach(m=>m.visible=e.target.checked);
+document.getElementById('tWmo').onchange = e=> gWmo.children.forEach(m=>m.visible=e.target.checked);
+document.getElementById('tNodes').onchange = e=> gNodes.visible=e.target.checked;
+document.getElementById('annotate').onclick = async ()=>{
+  if(!B) return;
+  await fetch('/annotate', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({point: B, text: document.getElementById('noteText').value, author: 'viewer'})});
+};
+
+function renderAnnotations(list){
+  const el = document.getElementById('notes'); el.innerHTML = '';
+  for(const a of list||[]){
+    const div = document.createElement('div');
+    div.textContent = `${a.author}: ${a.text} @ ${a.point.map(v=>v.toFixed(0)).join(',')}`;
+    el.appendChild(div);
+  }
+}
+
+const es = new EventSource('/events');
+es.onopen = ()=> document.getElementById('conn').textContent = 'connected';
+es.onerror = ()=> document.getElementById('conn').textContent = 'reconnecting…';
+es.addEventListener('state', e=>{ const s=JSON.parse(e.data); drawPath(s.path); allAnnotations = s.annotations||[]; renderAnnotations(allAnnotations); });
+es.addEventListener('path', e=> drawPath(JSON.parse(e.data).path));
+let allAnnotations = [];
+es.addEventListener('annotation', e=>{ allAnnotations.push(JSON.parse(e.data).annotation); renderAnnotations(allAnnotations); });
+
+(function loop(){ requestAnimationFrame(loop); ctrl.update(); renderer.render(scene, camera); })();
+loadScene();
+</script>
+</body>
+</html>
