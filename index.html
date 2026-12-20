@@ -175,7 +175,8 @@ async function loadScene(){
   document.getElementById('pathinfo').textContent = 'loading scene…';
   const s = await loadJSON(`/scene?map=${map}&minx=${cx-half}&miny=${cy-half}&maxx=${cx+half}&maxy=${cy+half}`);
   buildTerrain(s.terrain); buildNavmesh(s.navmesh); buildWmo(s.wmo||[]); buildNodes(s.nodes);
-  ctrl.target.copy(to3(cx, s.terrain.grid[Math.floor(s.terrain.ny/2)][Math.floor(s.terrain.nx/2)] || 0, cy));
+  const centreZ = s.terrain.grid.flat().find(v=>v !== null) ?? 0;
+  ctrl.target.copy(to3(cx, centreZ, cy));
   camera.position.copy(ctrl.target).add(new THREE.Vector3(0, 500, 0));
   // Restore a saved default camera for the active preset, if any.
   if(currentPreset){
@@ -214,14 +215,19 @@ function drawPath(out){
 
 async function generate(){
   if(!A || !B) return;
-  const q = new URLSearchParams({map: document.getElementById('map').value,
-    x1:A[0], y1:A[1], z1:A[2], x2:B[0], y2:B[1], z2:B[2],
-    medium: document.getElementById('medium').value,
-    cell: document.getElementById('cell').value,
-    clearance: document.getElementById('clearance').value});
-  for(const v of vias) q.append('via', v.join(','));
-  const r = await fetch('/path3d?'+q); const out = await r.json();
-  drawPath(out);
+  document.getElementById('pathinfo').textContent = 'generating…';
+  try{
+    const q = new URLSearchParams({map: document.getElementById('map').value,
+      x1:A[0], y1:A[1], z1:A[2], x2:B[0], y2:B[1], z2:B[2],
+      medium: document.getElementById('medium').value,
+      cell: document.getElementById('cell').value,
+      clearance: document.getElementById('clearance').value});
+    for(const v of vias) q.append('via', v.join(','));
+    const r = await fetch('/path3d?'+q); const out = await r.json();
+    drawPath(out);
+  }catch(e){
+    document.getElementById('pathinfo').textContent = 'generate failed: ' + e;
+  }
 }
 
 function centreOn(w){
@@ -319,7 +325,7 @@ document.querySelectorAll('[data-preset]').forEach(btn=>btn.onclick = async ()=>
   document.getElementById('viaLabel').textContent = vias.map(x=>x.map(n=>n.toFixed(0)).join(',')).join(' -> ');
   document.getElementById('aLabel').textContent = A.map(v=>v.toFixed(1)).join(', ');
   document.getElementById('bLabel').textContent = B.map(v=>v.toFixed(1)).join(', ');
-  await loadScene();
+  try{ await loadScene(); }catch(e){ document.getElementById('pathinfo').textContent = 'scene load failed: ' + e; return; }
   generate();
 });
 document.getElementById('addVia').onclick = ()=>{
