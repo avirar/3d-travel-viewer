@@ -54,6 +54,10 @@
     <button id="addVia">add via</button> <span id="viaLabel"></span></div>
   <div id="pathinfo" style="margin-top:6px;color:#8b949e"></div>
   <div class="row">
+    centre on: <button id="centreA">A</button> <button id="centreB">B</button> <button id="centrePath">path</button> <button id="centreLast">last pick (R)</button><br>
+    <span style="color:#8b949e">WASD move centre, Q/E down/up, Shift=faster, double-click terrain to centre there.</span>
+  </div>
+  <div class="row">
     annotate picked B: <input id="noteText" placeholder="issue at this point" style="width:150px">
     <button id="annotate">add note</button>
   </div>
@@ -196,20 +200,66 @@ async function generate(){
   drawPath(out);
 }
 
+function centreOn(w){
+  // Shift both camera and target by the same delta: the view recentres
+  // on w while keeping its current direction and distance.
+  const delta = new THREE.Vector3(w[0], w[2], -w[1]).sub(ctrl.target);
+  ctrl.target.add(delta);
+  camera.position.add(delta);
+}
+function pickAt(clientX, clientY){
+  mouse.set((clientX/innerWidth)*2-1, -(clientY/innerHeight)*2+1);
+  ray.setFromCamera(mouse, camera);
+  const hits = ray.intersectObjects(pickTargets, false);
+  return hits.length ? toW(hits[0].point) : null;
+}
 const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
 renderer.domElement.addEventListener('click', (e)=>{
   if(!document.getElementById('pick').classList.contains('active')) return;
-  mouse.set((e.clientX/innerWidth)*2-1, -(e.clientY/innerHeight)*2+1);
-  ray.setFromCamera(mouse, camera);
-  const hits = ray.intersectObjects(pickTargets, false);
-  if(!hits.length) return;
-  const w = toW(hits[0].point);
+  const w = pickAt(e.clientX, e.clientY);
+  if(!w) return;
   if(!A || (A && B)) { A = w; B = null; document.getElementById('bLabel').textContent='—'; }
   else { B = w; }
   document.getElementById('aLabel').textContent = A ? A.map(v=>v.toFixed(1)).join(', ') : '—';
   document.getElementById('bLabel').textContent = B ? B.map(v=>v.toFixed(1)).join(', ') : '—';
   if(A && B) generate();
 });
+renderer.domElement.addEventListener('dblclick', (e)=>{
+  const w = pickAt(e.clientX, e.clientY);
+  if(w) centreOn(w);
+});
+document.getElementById('centreA').onclick = ()=> A && centreOn(A);
+document.getElementById('centreB').onclick = ()=> B && centreOn(B);
+document.getElementById('centrePath').onclick = ()=>{
+  if(!pathLine) return;
+  const pts = pathLine.geometry.getAttribute('position');
+  const mid = pts.getX(Math.floor(pts.count/2)), my = pts.getY(Math.floor(pts.count/2)), mz = pts.getZ(Math.floor(pts.count/2));
+  centreOn([mid, -mz, my]);
+};
+document.getElementById('centreLast').onclick = ()=> (B || A) && centreOn(B || A);
+
+// Keyboard rig: WASD moves the centre (target) in the view plane, Q/E
+// down/up, Shift faster, R recentres on the last pick.
+const keys = {};
+addEventListener('keydown', e=>{
+  keys[e.key.toLowerCase()] = true;
+  if(e.key.toLowerCase() === 'r') (B || A) && centreOn(B || A);
+});
+addEventListener('keyup', e=> keys[e.key.toLowerCase()] = false);
+function moveRig(dt){
+  const sp = (keys['shift'] ? 120 : 40) * dt;
+  const fwd = new THREE.Vector3(); camera.getWorldDirection(fwd); fwd.y = 0;
+  if(fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1); fwd.normalize();
+  const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+  const mv = new THREE.Vector3();
+  if(keys['w']) mv.add(fwd); if(keys['s']) mv.sub(fwd);
+  if(keys['d']) mv.add(right); if(keys['a']) mv.sub(right);
+  if(keys['q']) mv.y -= 1; if(keys['e']) mv.y += 1;
+  if(mv.lengthSq() > 0){
+    mv.normalize().multiplyScalar(sp);
+    camera.position.add(mv); ctrl.target.add(mv);
+  }
+}
 
 const PRESETS = {
   // GO 192181 Heart of the Storm (quest 12998), Uldis cave. C++ reference
@@ -277,7 +327,12 @@ es.addEventListener('path', e=> drawPath(JSON.parse(e.data).path));
 let allAnnotations = [];
 es.addEventListener('annotation', e=>{ allAnnotations.push(JSON.parse(e.data).annotation); renderAnnotations(allAnnotations); });
 
-(function loop(){ requestAnimationFrame(loop); ctrl.update(); renderer.render(scene, camera); })();
+let lastT = performance.now();
+(function loop(now){
+  requestAnimationFrame(loop);
+  moveRig(Math.min(0.1, (now - lastT) / 1000)); lastT = now;
+  ctrl.update(); renderer.render(scene, camera);
+})(performance.now());
 loadScene();
 </script>
 </body>
