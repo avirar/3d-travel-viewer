@@ -63,35 +63,35 @@ def _resolver(map_id: int) -> MapResolver:
 
 def _poi_z(map_id: int, minx: float, miny: float, maxx: float, maxy: float,
            quest_id: int = 0) -> list:
-    """POI Z candidates in bounds (with X/Y from quest_poi_points)."""
+    """Baked XYZ quest destination candidates in bounds."""
     try:
         from core.api import sql
         q = f"""
-            SELECT z.Id, z.QuestId, z.PoiIdx, z.PointIdx, z.`Rank` AS rk, z.Confidence,
-                   z.Evidence, z.WalkablePoints, p.X, p.Y, z.Z
+            SELECT z.Id, z.QuestId, z.PoiIdx, z.ObjectiveIndex, z.PointIdx,
+                   z.`Rank` AS rk, z.Confidence, z.Evidence, z.X, z.Y, z.Z
             FROM acore_playerbots.playerbots_quest_poi_z z
-            JOIN acore_world.quest_poi_points p
-              ON p.QuestID = z.QuestId AND p.Idx1 = z.PoiIdx AND p.Idx2 = z.PointIdx
             WHERE z.NavmeshOk = 1 AND z.MapId = {int(map_id)}
-              AND p.X BETWEEN {minx} AND {maxx}
-              AND p.Y BETWEEN {miny} AND {maxy}
+              AND z.X BETWEEN {minx} AND {maxx}
+              AND z.Y BETWEEN {miny} AND {maxy}
               {"AND z.QuestId = " + str(int(quest_id)) if quest_id else ""}
-            ORDER BY z.Confidence DESC, z.`Rank`, z.QuestId
+            ORDER BY z.Confidence DESC, z.`Rank`, z.QuestId, z.ObjectiveIndex
             LIMIT 4000
         """
-        rows = sql(q, db="acore_world")
+        rows = sql(q, db="acore_playerbots")
     except Exception as exc:
         print(f"poi_z unavailable: {exc}", flush=True)
         return []
     seen = set()
     out = []
     for r in rows:
-        key = (r["QuestId"], r["PoiIdx"], r["PointIdx"], r["rk"], round(r["Z"], 2))
+        key = (r["QuestId"], r["PoiIdx"], r["ObjectiveIndex"], r["rk"],
+               round(r["X"], 2), round(r["Y"], 2), round(r["Z"], 2))
         if key in seen:
             continue
         seen.add(key)
         out.append({
-            "quest": r["QuestId"], "poi": r["PoiIdx"], "point": r["PointIdx"],
+            "quest": r["QuestId"], "poi": r["PoiIdx"],
+            "objective": r["ObjectiveIndex"], "point": r["PointIdx"],
             "rank": r["rk"], "confidence": r["Confidence"], "evidence": r["Evidence"],
             "x": r["X"], "y": r["Y"], "z": r["Z"],
         })
