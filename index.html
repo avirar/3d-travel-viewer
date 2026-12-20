@@ -27,6 +27,7 @@
   <label><input type="checkbox" id="tNav" checked> navmesh</label>
   <label><input type="checkbox" id="tWmo" checked> VMAP / WMO</label>
   <label><input type="checkbox" id="tNodes" checked> travel nodes</label>
+  <label><input type="checkbox" id="tTrack" checked> bot trail</label>
   <div class="row">
     map <input id="map" type="number" value="571" style="width:56px"><br>
     centre x <input id="cx" type="number" value="7120" style="width:64px">
@@ -86,8 +87,9 @@ renderer.setSize(innerWidth, innerHeight);
 document.body.appendChild(renderer.domElement);
 const ctrl = new THREE.OrbitControls(camera, renderer.domElement);
 ctrl.target.copy(camera.position).add(new THREE.Vector3(0,-200,0));
-const gTerrain = new THREE.Group(), gNav = new THREE.Group(), gWmo = new THREE.Group(), gNodes = new THREE.Group();
-scene.add(gTerrain, gNav, gWmo, gNodes);
+const gTerrain = new THREE.Group(), gNav = new THREE.Group(), gWmo = new THREE.Group(), gNodes = new THREE.Group(), gTrack = new THREE.Group();
+scene.add(gTerrain, gNav, gWmo, gNodes, gTrack);
+const tracks = {}; // name -> {map, points: [[x,y,z]], line, dot}
 let terrainMesh = null, pickTargets = [];
 let A = null, B = null, vias = [], pathLine = null, currentPreset = null;
 let livePoints = [], livePtsObj = null, liveCurrent = null, liveEs = null;
@@ -404,11 +406,60 @@ function renderAnnotations(list){
   }
 }
 
+function renderTrack(name){
+  const t = tracks[name];
+  if(!t) return;
+  if(t.line){ gTrack.remove(t.line); t.line = null; }
+  if(t.dot){ gTrack.remove(t.dot); t.dot = null; }
+  if(!t.points.length) return;
+  const pts = t.points.map(p=>to3(p[0],p[1],p[2]));
+  const g = new THREE.BufferGeometry().setFromPoints(pts);
+  t.line = new THREE.Line(g, new THREE.LineBasicMaterial({color: 0xf97316}));
+  t.line.visible = document.getElementById('tTrack').checked;
+  gTrack.add(t.line);
+  t.dot = new THREE.Mesh(new THREE.SphereGeometry(2.5, 10, 10),
+    new THREE.MeshBasicMaterial({color: 0xef4444}));
+  t.dot.position.copy(pts[pts.length-1]);
+  t.dot.visible = document.getElementById('tTrack').checked;
+  gTrack.add(t.dot);
+}
+function addTrackPoint(name, map, point){
+  let t = tracks[name];
+  if(!t){ t = tracks[name] = {map, points: [], line: null, dot: null}; }
+  t.map = map;
+  const last = t.points[t.points.length-1];
+  if(last && Math.hypot(last[0]-point[0], last[1]-point[1], last[2]-point[2]) < 1.0) return;
+  t.points.push(point);
+  if(t.points.length > 20000) t.points.shift();
+  renderTrack(name);
+}
+function setTracks(stateTracks){
+  for(const name of Object.keys(tracks)){
+    if(tracks[name].line) gTrack.remove(tracks[name].line);
+    if(tracks[name].dot) gTrack.remove(tracks[name].dot);
+    delete tracks[name];
+  }
+  for(const [name, t] of Object.entries(stateTracks||{})){
+    tracks[name] = {map: t.map, points: t.points||[], line: null, dot: null};
+    renderTrack(name);
+  }
+}
+document.getElementById('tTrack').onchange = e=> gTrack.children.forEach(m=>m.visible=e.target.checked);
+
 const es = new EventSource('/events');
 es.onopen = ()=> document.getElementById('conn').textContent = 'connected';
 es.onerror = ()=> document.getElementById('conn').textContent = 'reconnecting…';
-es.addEventListener('state', e=>{ const s=JSON.parse(e.data); drawPath(s.path); allAnnotations = s.annotations||[]; renderAnnotations(allAnnotations); });
+es.addEventListener('state', e=>{ const s=JSON.parse(e.data); drawPath(s.path); allAnnotations = s.annotations||[]; renderAnnotations(allAnnotations); setTracks(s.tracks); });
 es.addEventListener('path', e=> drawPath(JSON.parse(e.data).path));
+es.addEventListener('track', e=>{ const d=JSON.parse(e.data); addTrackPoint(d.name, d.map, d.point); });
+es.addEventListener('track_clear', e=>{
+  const d=JSON.parse(e.data);
+  if(d.name && tracks[d.name]){
+    if(tracks[d.name].line) gTrack.remove(tracks[d.name].line);
+    if(tracks[d.name].dot) gTrack.remove(tracks[d.name].dot);
+    delete tracks[d.name];
+  } else setTracks({});
+});
 let allAnnotations = [];
 es.addEventListener('annotation', e=>{ allAnnotations.push(JSON.parse(e.data).annotation); renderAnnotations(allAnnotations); });
 

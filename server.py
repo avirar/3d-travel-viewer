@@ -38,7 +38,7 @@ from core.terrain.vmap.world_model import MOD_M2, vec_mat  # noqa: E402
 
 DATA = coords.get_data_paths()
 _lock = threading.Lock()
-_state = {"path": None, "annotations": []}
+_state = {"path": None, "annotations": [], "tracks": {}}
 _subscribers: list[queue.Queue] = []
 _scene_cache: dict = {}
 _resolver_cache: dict = {}
@@ -209,17 +209,50 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path != "/annotate":
+        if parsed.path not in ("/annotate", "/track", "/track_clear"):
             self.send_error(404)
             return
         length = int(self.headers.get("Content-Length", 0))
         try:
-            note = json.loads(self.rfile.read(length) or b"{}")
-            point = [float(v) for v in note["point"]]
+            data = json.loads(self.rfile.read(length) or b"{}")
         except Exception as exc:
             self._json({"error": str(exc)}, 400)
             return
-        entry = {"point": point, "text": str(note.get("text", "")), "author": str(note.get("author", "?"))}
+        if parsed.path == "/track":
+            try:
+                name = str(data.get("name", "bot"))
+                point = [float(v) for v in data["point"]]
+                if len(point) == 4:  # [map,x,y,z] -> [x,y,z]
+                    map_id = int(point.pop(0))
+                else:
+                    map_id = int(data.get("map", 571))
+            except Exception as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            with _lock:
+                track = _state["tracks"].setdefault(name, {"map": map_id, "points": []})
+                track["points"].append(point)
+                if len(track["points"]) > 20000:
+                    track["points"] = track["points"][-20000:]
+            _broadcast({"kind": "track", "name": name, "map": map_id, "point": point})
+            self._json({"ok": True})
+            return
+        if parsed.path == "/track_clear":
+            name = str(data.get("name", ""))
+            with _lock:
+                if name:
+                    _state["tracks"].pop(name, None)
+                else:
+                    _state["tracks"] = {}
+            _broadcast({"kind": "track_clear", "name": name})
+            self._json({"ok": True})
+            return
+        try:
+            point = [float(v) for v in data["point"]]
+        except Exception as exc:
+            self._json({"error": str(exc)}, 400)
+            return
+        entry = {"point": point, "text": str(data.get("text", "")), "author": str(data.get("author", "?"))}
         with _lock:
             _state["annotations"].append(entry)
         _broadcast({"kind": "annotation", "annotation": entry})
