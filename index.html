@@ -321,6 +321,7 @@ document.querySelectorAll('[data-preset]').forEach(btn=>btn.onclick = async ()=>
   document.getElementById('cy').value = p.cy;
   document.getElementById('size').value = p.size;
   document.getElementById('medium').value = p.medium;
+  document.getElementById('cell').value = p.cell || 4;
   A = p.A; B = p.B; vias = p.vias || [];
   document.getElementById('viaLabel').textContent = vias.map(x=>x.map(n=>n.toFixed(0)).join(',')).join(' -> ');
   document.getElementById('aLabel').textContent = A.map(v=>v.toFixed(1)).join(', ');
