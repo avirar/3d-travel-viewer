@@ -88,8 +88,9 @@ def _wmo_triangles(map_id: int, bounds: Bounds, cap: int = 120_000) -> list:
         if inst is None or (inst.flags & MOD_M2):
             continue
         s = inst.spawn
-        # Spawn bounds/positions are in VMAP internal coords; convert first.
-        blo, bhi = to_world(*s.bound_lo), to_world(*s.bound_hi)
+        # Spawn bounds are in VMAP internal coords (x' = MID - x), so the
+        # internal lo/hi swap in world space: world lo = to_world(bound_hi).
+        blo, bhi = to_world(*s.bound_hi), to_world(*s.bound_lo)
         if (bhi[0] < bounds.minx or blo[0] > bounds.maxx
                 or bhi[1] < bounds.miny or blo[1] > bounds.maxy):
             continue
