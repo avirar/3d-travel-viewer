@@ -72,7 +72,7 @@ def _poi_z(map_id: int, minx: float, miny: float, maxx: float, maxy: float,
             FROM acore_playerbots.playerbots_quest_poi_z z
             JOIN acore_world.quest_poi_points p
               ON p.QuestID = z.QuestId AND p.Idx1 = z.PoiIdx AND p.Idx2 = z.PointIdx
-            WHERE z.MapId = {int(map_id)}
+            WHERE z.NavmeshOk = 1 AND z.MapId = {int(map_id)}
               AND p.X BETWEEN {minx} AND {maxx}
               AND p.Y BETWEEN {miny} AND {maxy}
               {"AND z.QuestId = " + str(int(quest_id)) if quest_id else ""}
