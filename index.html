@@ -50,6 +50,8 @@
     <button id="clear">clear path</button>
   </div>
   <div class="row">A <span id="aLabel">—</span><br>B <span id="bLabel">—</span></div>
+  <div class="row">via x<input id="vx" type="number" style="width:56px"> y<input id="vy" type="number" style="width:56px"> z<input id="vz" type="number" style="width:56px">
+    <button id="addVia">add via</button> <span id="viaLabel"></span></div>
   <div id="pathinfo" style="margin-top:6px;color:#8b949e"></div>
   <div class="row">
     annotate picked B: <input id="noteText" placeholder="issue at this point" style="width:150px">
@@ -78,7 +80,7 @@ ctrl.target.copy(camera.position).add(new THREE.Vector3(0,-200,0));
 const gTerrain = new THREE.Group(), gNav = new THREE.Group(), gWmo = new THREE.Group(), gNodes = new THREE.Group();
 scene.add(gTerrain, gNav, gWmo, gNodes);
 let terrainMesh = null, pickTargets = [];
-let A = null, B = null, pathLine = null;
+let A = null, B = null, vias = [], pathLine = null;
 
 addEventListener('resize', ()=>{ camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
@@ -189,6 +191,7 @@ async function generate(){
     medium: document.getElementById('medium').value,
     cell: document.getElementById('cell').value,
     clearance: document.getElementById('clearance').value});
+  for(const v of vias) q.append('via', v.join(','));
   const r = await fetch('/path3d?'+q); const out = await r.json();
   drawPath(out);
 }
@@ -236,6 +239,13 @@ document.querySelectorAll('[data-preset]').forEach(btn=>btn.onclick = async ()=>
   await loadScene();
   generate();
 });
+document.getElementById('addVia').onclick = ()=>{
+  const v = [+document.getElementById('vx').value, +document.getElementById('vy').value, +document.getElementById('vz').value];
+  if(v.some(isNaN)) return;
+  vias.push(v);
+  document.getElementById('viaLabel').textContent = vias.map(x=>x.map(n=>n.toFixed(0)).join(',')).join(' -> ');
+  if(A && B) generate();
+};
 document.getElementById('load').onclick = loadScene;
 document.getElementById('pick').onclick = (e)=> e.target.classList.toggle('active');
 document.getElementById('generate').onclick = generate;

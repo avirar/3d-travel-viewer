@@ -151,13 +151,30 @@ def build_scene(map_id: int, minx: float, miny: float, maxx: float, maxy: float)
     return scene
 
 
-def generate_path(map_id: int, a, b, medium: str, cell: float, clearance: float) -> dict:
+def generate_path(map_id: int, a, b, medium: str, cell: float, clearance: float,
+                  vias: list | None = None) -> dict:
     search = Nav3DSearch(_resolver(map_id), cell_size=cell, clearance=clearance)
-    res = search.find_path(tuple(a), tuple(b), medium)
-    out = {"ok": res.ok, "points": res.points, "distance": round(res.distance, 2),
-           "expanded": res.expanded, "direct": res.direct, "error": res.error,
+    stops = [tuple(a)] + [tuple(v) for v in (vias or [])] + [tuple(b)]
+    points, expanded, distance, direct = [], 0, 0.0, True
+    for start, goal in zip(stops, stops[1:]):
+        res = search.find_path(start, goal, medium)
+        expanded += res.expanded
+        if not res.ok:
+            out = {"ok": False, "points": [], "distance": 0.0, "expanded": expanded,
+                   "direct": False, "error": res.error, "medium": medium, "map": map_id,
+                   "from": list(a), "to": list(b), "vias": [list(v) for v in (vias or [])],
+                   "cell": cell, "clearance": clearance}
+            with _lock:
+                _state["path"] = out
+            _broadcast({"kind": "path", "path": out})
+            return out
+        distance += res.distance
+        direct = direct and res.direct
+        points.extend(res.points if not points else res.points[1:])
+    out = {"ok": True, "points": points, "distance": round(distance, 2),
+           "expanded": expanded, "direct": direct, "error": "",
            "medium": medium, "map": map_id, "from": list(a), "to": list(b),
-           "cell": cell, "clearance": clearance}
+           "vias": [list(v) for v in (vias or [])], "cell": cell, "clearance": clearance}
     with _lock:
         _state["path"] = out
     try:
@@ -219,7 +236,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     (float(q["x2"][0]), float(q["y2"][0]), float(q["z2"][0])),
                     q.get("medium", ["air"])[0],
                     float(q.get("cell", ["2.0"])[0]),
-                    float(q.get("clearance", ["0.5"])[0])))
+                    float(q.get("clearance", ["0.5"])[0]),
+                    [[float(v) for v in item.split(",")] for item in q.get("via", [])]))
         except Exception as exc:  # noqa: BLE001
             return self._json({"error": str(exc)}, 500)
         super().do_GET()
