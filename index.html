@@ -35,6 +35,12 @@
     <button id="load">load scene</button>
   </div>
   <div class="row">
+    presets:
+    <button data-preset="stormpeaks">Storm Peaks 121→129</button>
+    <button data-preset="elwynn">Elwynn hills</button>
+    <button data-preset="swim">Swim lake</button>
+  </div>
+  <div class="row">
     medium <select id="medium"><option value="air">air (flight)</option><option value="swim">swim</option></select>
     cell <input id="cell" type="number" value="2" step="0.5" style="width:44px">
     clearance <input id="clearance" type="number" value="0.5" step="0.1" style="width:44px"><br>
@@ -201,6 +207,30 @@ renderer.domElement.addEventListener('click', (e)=>{
   if(A && B) generate();
 });
 
+const PRESETS = {
+  // Travel nodes 121 (Camp Tunkalo) -> 129 (Frozen Mine), ~4,000 yd.
+  stormpeaks: {map:571, cx:7260, cy:-1500, size:1400, medium:'air',
+    A:[7188.11,-3547.04,827.78], B:[7327.43,465.11,628.23]},
+  // Elwynn hill line, 800 yd with a 369 yd peak (previous smoke test).
+  elwynn: {map:0, cx:-8800, cy:0, size:1200, medium:'air',
+    A:[-8800,-400,90], B:[-8800,400,90]},
+  // Open-water swim, 100 yd.
+  swim: {map:0, cx:-8950, cy:500, size:500, medium:'swim',
+    A:[-9000,500,71], B:[-8900,500,71]},
+};
+document.querySelectorAll('[data-preset]').forEach(btn=>btn.onclick = async ()=>{
+  const p = PRESETS[btn.dataset.preset];
+  document.getElementById('map').value = p.map;
+  document.getElementById('cx').value = p.cx;
+  document.getElementById('cy').value = p.cy;
+  document.getElementById('size').value = p.size;
+  document.getElementById('medium').value = p.medium;
+  A = p.A; B = p.B;
+  document.getElementById('aLabel').textContent = A.map(v=>v.toFixed(1)).join(', ');
+  document.getElementById('bLabel').textContent = B.map(v=>v.toFixed(1)).join(', ');
+  await loadScene();
+  generate();
+});
 document.getElementById('load').onclick = loadScene;
 document.getElementById('pick').onclick = (e)=> e.target.classList.toggle('active');
 document.getElementById('generate').onclick = generate;
