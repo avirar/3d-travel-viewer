@@ -61,6 +61,43 @@ def _resolver(map_id: int) -> MapResolver:
     return _resolver_cache[map_id]
 
 
+def _poi_z(map_id: int, minx: float, miny: float, maxx: float, maxy: float,
+           quest_id: int = 0) -> list:
+    """POI Z candidates in bounds (with X/Y from quest_poi_points)."""
+    try:
+        from core.api import sql
+        q = f"""
+            SELECT z.Id, z.QuestId, z.PoiIdx, z.PointIdx, z.`Rank` AS rk, z.Confidence,
+                   z.Evidence, z.WalkablePoints, p.X, p.Y, z.Z
+            FROM acore_playerbots.playerbots_quest_poi_z z
+            JOIN acore_world.quest_poi_points p
+              ON p.QuestID = z.QuestId AND p.Idx1 = z.PoiIdx AND p.Idx2 = z.PointIdx
+            WHERE z.MapId = {int(map_id)}
+              AND p.X BETWEEN {minx} AND {maxx}
+              AND p.Y BETWEEN {miny} AND {maxy}
+              {"AND z.QuestId = " + str(int(quest_id)) if quest_id else ""}
+            ORDER BY z.Confidence DESC, z.`Rank`, z.QuestId
+            LIMIT 4000
+        """
+        rows = sql(q, db="acore_world")
+    except Exception as exc:
+        print(f"poi_z unavailable: {exc}", flush=True)
+        return []
+    seen = set()
+    out = []
+    for r in rows:
+        key = (r["QuestId"], r["PoiIdx"], r["PointIdx"], r["rk"], round(r["Z"], 2))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "quest": r["QuestId"], "poi": r["PoiIdx"], "point": r["PointIdx"],
+            "rank": r["rk"], "confidence": r["Confidence"], "evidence": r["Evidence"],
+            "x": r["X"], "y": r["Y"], "z": r["Z"],
+        })
+    return out
+
+
 def _travel_nodes(map_id: int) -> list:
     try:
         from core.api import sql
@@ -273,6 +310,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(build_scene(
                     int(q["map"][0]), float(q["minx"][0]), float(q["miny"][0]),
                     float(q["maxx"][0]), float(q["maxy"][0])))
+            if parsed.path == "/poi_z":
+                return self._json(_poi_z(
+                    int(q["map"][0]), float(q["minx"][0]), float(q["miny"][0]),
+                    float(q["maxx"][0]), float(q["maxy"][0]),
+                    int(q.get("quest", ["0"])[0] or 0)))
             if parsed.path == "/path3d":
                 return self._json(generate_path(
                     int(q["map"][0]),

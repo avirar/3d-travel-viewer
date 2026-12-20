@@ -28,6 +28,11 @@
   <label><input type="checkbox" id="tWmo" checked> VMAP / WMO</label>
   <label><input type="checkbox" id="tNodes" checked> travel nodes</label>
   <label><input type="checkbox" id="tTrack" checked> bot trail</label>
+  <label><input type="checkbox" id="tPoiz" checked> POI Z candidates (red rank1 → grey rank4)</label>
+  <div class="row">
+    POI Z quest <input id="quest" type="number" value="0" style="width:64px"> (0 = all in view)
+    <button id="loadPoiz">reload POI Z</button>
+  </div>
   <div class="row">
     map <input id="map" type="number" value="571" style="width:56px"><br>
     centre x <input id="cx" type="number" value="7120" style="width:64px">
@@ -87,8 +92,9 @@ renderer.setSize(innerWidth, innerHeight);
 document.body.appendChild(renderer.domElement);
 const ctrl = new THREE.OrbitControls(camera, renderer.domElement);
 ctrl.target.copy(camera.position).add(new THREE.Vector3(0,-200,0));
-const gTerrain = new THREE.Group(), gNav = new THREE.Group(), gWmo = new THREE.Group(), gNodes = new THREE.Group(), gTrack = new THREE.Group();
-scene.add(gTerrain, gNav, gWmo, gNodes, gTrack);
+const gTerrain = new THREE.Group(), gNav = new THREE.Group(), gWmo = new THREE.Group(), gNodes = new THREE.Group(), gTrack = new THREE.Group(), gPoiz = new THREE.Group();
+scene.add(gTerrain, gNav, gWmo, gNodes, gTrack, gPoiz);
+let poizLoaded = false, poizBounds = null, poizMap = null;
 const tracks = {}; // name -> {map, points: [[x,y,z]], line, dot}
 let terrainMesh = null, pickTargets = [];
 let A = null, B = null, vias = [], pathLine = null, currentPreset = null;
@@ -172,6 +178,32 @@ function buildNodes(nodes){
   gNodes.visible = document.getElementById('tNodes').checked;
 }
 
+const POIZ_COLORS = {1: 0xef4444, 2: 0xf59e0b, 3: 0xeab308, 4: 0x94a3b8};
+function buildPoiz(rows){
+  gPoiz.clear();
+  const geo = new THREE.SphereGeometry(2.5, 8, 8);
+  const mats = {};
+  for(const r of rows||[]){
+    const col = POIZ_COLORS[r.rank] || 0x94a3b8;
+    if(!mats[col]) mats[col] = new THREE.MeshBasicMaterial({color: col});
+    const m = new THREE.Mesh(geo, mats[col]);
+    const p = to3(r.x, r.y, r.z);
+    m.position.copy(p);
+    m.userData = r;
+    gPoiz.add(m);
+  }
+  gPoiz.visible = document.getElementById('tPoiz').checked;
+  document.getElementById('pathinfo').textContent = `${(rows||[]).length} POI Z candidates`;
+}
+async function loadPoiz(){
+  if(poizMap === null || !poizBounds) return;
+  const quest = +document.getElementById('quest').value || 0;
+  const [minx,miny,maxx,maxy] = poizBounds;
+  try{
+    const rows = await loadJSON(`/poi_z?map=${poizMap}&minx=${minx}&miny=${miny}&maxx=${maxx}&maxy=${maxy}&quest=${quest}`);
+    buildPoiz(rows);
+  }catch(e){ document.getElementById('pathinfo').textContent = 'poi_z failed: ' + e; }
+}
 async function loadScene(){
   const map = +document.getElementById('map').value;
   const cx = +document.getElementById('cx').value, cy = +document.getElementById('cy').value;
@@ -194,6 +226,8 @@ async function loadScene(){
   }
   document.getElementById('pathinfo').textContent =
     `${s.navmesh.polys.length} polys, ${(s.wmo||[]).length} WMO tris, ${s.nodes.length} nodes`;
+  poizMap = map; poizBounds = [cx-half, cy-half, cx+half, cy+half];
+  loadPoiz();
 }
 
 function drawPath(out){
@@ -445,6 +479,8 @@ function setTracks(stateTracks){
   }
 }
 document.getElementById('tTrack').onchange = e=> gTrack.children.forEach(m=>m.visible=e.target.checked);
+document.getElementById('tPoiz').onchange = e=> gPoiz.visible=e.target.checked;
+document.getElementById('loadPoiz').onclick = loadPoiz;
 
 const es = new EventSource('/events');
 es.onopen = ()=> document.getElementById('conn').textContent = 'connected';
