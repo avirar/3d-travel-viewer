@@ -96,10 +96,20 @@ function buildTerrain(t){
   const {step,minx,miny,nx,ny,grid}=t;
   const pos=[], idx=[];
   for(let iy=0; iy<ny; iy++) for(let ix=0; ix<nx; ix++){
+    if(grid[iy][ix] === null) continue; // hole: no vertex at all
     const v=to3(minx+ix*step, miny+iy*step, grid[iy][ix]); pos.push(v.x,v.y,v.z);
   }
+  // Re-index by counting non-hole vertices in row-major order.
+  const indexOf = (ix, iy)=>{
+    let n = 0;
+    for(let j=0; j<iy; j++) for(let k=0; k<nx; k++) if(grid[j][k] !== null) n++;
+    for(let k=0; k<ix; k++) if(grid[iy][k] !== null) n++;
+    return grid[iy][ix] === null ? -1 : n;
+  };
   for(let iy=0; iy<ny-1; iy++) for(let ix=0; ix<nx-1; ix++){
-    const a=iy*nx+ix, b=a+1, c=a+nx, d=c+1; idx.push(a,c,b, b,c,d);
+    const a=indexOf(ix,iy), b=indexOf(ix+1,iy), c=indexOf(ix,iy+1), d=indexOf(ix+1,iy+1);
+    if(a>=0 && b>=0 && c>=0) idx.push(a,c,b);
+    if(b>=0 && c>=0 && d>=0) idx.push(b,c,d);
   }
   const g=new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));

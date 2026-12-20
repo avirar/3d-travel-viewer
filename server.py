@@ -124,8 +124,11 @@ def build_scene(map_id: int, minx: float, miny: float, maxx: float, maxy: float)
     rd = MapReader(DATA["maps"])
     nx = int((maxx - minx) / step) + 1
     ny = int((maxy - miny) / step) + 1
-    grid = [[round(rd.get_height(map_id, minx + ix * step, miny + iy * step), 2)
-             for ix in range(nx)] for iy in range(ny)]
+    # null = hole / no tile: the renderer drops triangles touching one
+    # instead of stretching geometry to the INVALID_HEIGHT sentinel.
+    grid = [[(lambda h: round(h, 2) if h > -100000 else None)(
+        rd.get_height(map_id, minx + ix * step, miny + iy * step))
+        for ix in range(nx)] for iy in range(ny)]
     nav = NavMesh(map_id, DATA["mmaps"])
     mesh = collect_mesh(nav, bounds, max_polys=200_000)
     polys = [[[round(p[0], 2), round(p[1], 2), round(p[2], 2)] for p in wpts]
