@@ -50,6 +50,10 @@ def _broadcast(event: dict) -> None:
             q.put(event)
 
 
+def parsed_query_summary(q) -> str:
+    return " ".join(f"{k}={v[0]}" for k, v in sorted(q.items()))
+
+
 def _resolver(map_id: int) -> MapResolver:
     if map_id not in _resolver_cache:
         _resolver_cache[map_id] = MapResolver(map_id)
@@ -263,6 +267,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.wfile.flush()
 
         try:
+            print(f"stream_path connect from {self.client_address[0]}: {parsed_query_summary(q)}", flush=True)
             map_id = int(q["map"][0])
             stops = [(float(q["x1"][0]), float(q["y1"][0]), float(q["z1"][0]))]
             for item in q.get("via", []):
@@ -303,6 +308,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                    "expanded": expanded, "direct": direct, "error": "",
                    "medium": medium, "map": map_id, "from": list(stops[0]),
                    "to": list(stops[-1]), "cell": cell, "clearance": clearance}
+            print(f"stream_path done from {self.client_address[0]}: ok={out['ok']} pts={len(points)} expanded={expanded}", flush=True)
             with _lock:
                 _state["path"] = out
             _broadcast({"kind": "path", "path": out})

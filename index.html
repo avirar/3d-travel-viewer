@@ -238,7 +238,7 @@ function renderLiveProgress(data){
   if(livePtsObj) scene.remove(livePtsObj);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-  livePtsObj = new THREE.Points(g, new THREE.PointsMaterial({color: 0x60a5fa, size: 3, sizeAttenuation: true}));
+  livePtsObj = new THREE.Points(g, new THREE.PointsMaterial({color: 0x60a5fa, size: 5, sizeAttenuation: false}));
   scene.add(livePtsObj);
   if(data.current){
     if(liveCurrent) scene.remove(liveCurrent);
@@ -340,7 +340,7 @@ const PRESETS = {
   // GO 192181 Heart of the Storm (quest 12998), Uldis cave. C++ reference
   // route via entrance (7178,-474,958); Python search may enter from the SE.
   uldis: {map:571, cx:7120, cy:-670, size:700, medium:'air',
-    A:[6946.11,-615.63,1012.92], B:[7308.95,-721.97,791.61],
+    A:[6941.42,-618.75,1013.22], B:[7308.95,-721.97,791.61],
     vias:[[7185.48,-462.07,960.50]]},
   // Travel nodes 121 (Camp Tunkalo) -> 129 (Frozen Mine), ~4,000 yd.
   stormpeaks: {map:571, cx:7260, cy:-1500, size:1400, medium:'air',
