@@ -28,10 +28,10 @@
   <label><input type="checkbox" id="tWmo" checked> VMAP / WMO</label>
   <label><input type="checkbox" id="tNodes" checked> travel nodes</label>
   <div class="row">
-    map <input id="map" type="number" value="0" style="width:56px"><br>
-    centre x <input id="cx" type="number" value="-8800" style="width:64px">
-    y <input id="cy" type="number" value="0" style="width:64px"><br>
-    size <input id="size" type="number" value="600" style="width:64px"> yd
+    map <input id="map" type="number" value="571" style="width:56px"><br>
+    centre x <input id="cx" type="number" value="7120" style="width:64px">
+    y <input id="cy" type="number" value="-670" style="width:64px"><br>
+    size <input id="size" type="number" value="700" style="width:64px"> yd
     <button id="load">load scene</button>
   </div>
   <div class="row">
@@ -372,7 +372,10 @@ let lastT = performance.now();
   moveRig(Math.min(0.1, (now - lastT) / 1000)); lastT = now;
   ctrl.update(); renderer.render(scene, camera);
 })(performance.now());
-loadScene();
+// Default view: Uldis (was Elwynn). Restores the last generated path
+// from /state so a refresh does not lose the line.
+document.querySelector('[data-preset="uldis"]').click();
+fetch('/state').then(r=>r.json()).then(s=>{ if(s.path) drawPath(s.path); }).catch(()=>{});
 </script>
 </body>
 </html>
