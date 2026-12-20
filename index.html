@@ -55,7 +55,8 @@
   <div id="pathinfo" style="margin-top:6px;color:#8b949e"></div>
   <div class="row">
     centre on: <button id="centreA">A</button> <button id="centreB">B</button> <button id="centrePath">path</button> <button id="centreLast">last pick (R)</button><br>
-    <span style="color:#8b949e">WASD move centre, Q/E down/up, Shift=faster, double-click terrain to centre there.</span>
+    centre Z <input id="centreZ" type="number" value="1000" step="10" style="width:64px"> <button id="setZ">set Z</button>
+    <span style="color:#8b949e">PgUp/PgDn ±100, Q/E ±, WASD move centre, Shift=faster, double-click terrain to centre there (incl. Z).</span>
   </div>
   <div class="row">
     annotate picked B: <input id="noteText" placeholder="issue at this point" style="width:150px">
@@ -237,6 +238,10 @@ document.getElementById('centrePath').onclick = ()=>{
   centreOn([mid, -mz, my]);
 };
 document.getElementById('centreLast').onclick = ()=> (B || A) && centreOn(B || A);
+document.getElementById('setZ').onclick = ()=>{
+  const z = +document.getElementById('centreZ').value;
+  if(!isNaN(z)) centreOn([ctrl.target.x, ctrl.target.z * -1, z]);
+};
 
 // Keyboard rig: WASD moves the centre (target) in the view plane, Q/E
 // down/up, Shift faster, R recentres on the last pick.
@@ -244,6 +249,8 @@ const keys = {};
 addEventListener('keydown', e=>{
   keys[e.key.toLowerCase()] = true;
   if(e.key.toLowerCase() === 'r') (B || A) && centreOn(B || A);
+  if(e.key === 'PageUp'){ centreOn([ctrl.target.x, -ctrl.target.z, ctrl.target.y + 100]); e.preventDefault(); }
+  if(e.key === 'PageDown'){ centreOn([ctrl.target.x, -ctrl.target.z, ctrl.target.y - 100]); e.preventDefault(); }
 });
 addEventListener('keyup', e=> keys[e.key.toLowerCase()] = false);
 function moveRig(dt){
