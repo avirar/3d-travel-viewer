@@ -35,6 +35,9 @@
     <button id="load">load scene</button>
   </div>
   <div class="row">
+    <button id="saveCam">save camera as default for this preset</button>
+  </div>
+  <div class="row">
     presets:
     <button data-preset="uldis">Uldis GO 192181 (Heart of the Storm)</button>
     <button data-preset="stormpeaks">Storm Peaks 121→129</button>
@@ -85,7 +88,7 @@ ctrl.target.copy(camera.position).add(new THREE.Vector3(0,-200,0));
 const gTerrain = new THREE.Group(), gNav = new THREE.Group(), gWmo = new THREE.Group(), gNodes = new THREE.Group();
 scene.add(gTerrain, gNav, gWmo, gNodes);
 let terrainMesh = null, pickTargets = [];
-let A = null, B = null, vias = [], pathLine = null;
+let A = null, B = null, vias = [], pathLine = null, currentPreset = null;
 
 addEventListener('resize', ()=>{ camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
@@ -174,6 +177,16 @@ async function loadScene(){
   buildTerrain(s.terrain); buildNavmesh(s.navmesh); buildWmo(s.wmo||[]); buildNodes(s.nodes);
   ctrl.target.copy(to3(cx, s.terrain.grid[Math.floor(s.terrain.ny/2)][Math.floor(s.terrain.nx/2)] || 0, cy));
   camera.position.copy(ctrl.target).add(new THREE.Vector3(0, 500, 0));
+  // Restore a saved default camera for the active preset, if any.
+  if(currentPreset){
+    try{
+      const saved = JSON.parse(localStorage.getItem('cam:' + currentPreset) || 'null');
+      if(saved && saved.target && saved.position){
+        ctrl.target.set(saved.target[0], saved.target[1], saved.target[2]);
+        camera.position.set(saved.position[0], saved.position[1], saved.position[2]);
+      }
+    }catch(e){}
+  }
   document.getElementById('pathinfo').textContent =
     `${s.navmesh.polys.length} polys, ${(s.wmo||[]).length} WMO tris, ${s.nodes.length} nodes`;
 }
@@ -294,7 +307,8 @@ const PRESETS = {
     A:[-9000,500,71], B:[-8900,500,71]},
 };
 document.querySelectorAll('[data-preset]').forEach(btn=>btn.onclick = async ()=>{
-  const p = PRESETS[btn.dataset.preset];
+  currentPreset = btn.dataset.preset;
+  const p = PRESETS[currentPreset];
   document.getElementById('map').value = p.map;
   document.getElementById('cx').value = p.cx;
   document.getElementById('cy').value = p.cy;
@@ -312,6 +326,12 @@ document.getElementById('addVia').onclick = ()=>{
   vias.push(v);
   document.getElementById('viaLabel').textContent = vias.map(x=>x.map(n=>n.toFixed(0)).join(',')).join(' -> ');
   if(A && B) generate();
+};
+document.getElementById('saveCam').onclick = ()=>{
+  if(!currentPreset){ alert('Pick a preset first (e.g. Uldis), then save.'); return; }
+  localStorage.setItem('cam:' + currentPreset, JSON.stringify({
+    target: ctrl.target.toArray(), position: camera.position.toArray()}));
+  document.getElementById('pathinfo').textContent = 'camera saved as default for ' + currentPreset;
 };
 document.getElementById('load').onclick = loadScene;
 document.getElementById('pick').onclick = (e)=> e.target.classList.toggle('active');
