@@ -51,6 +51,7 @@
     <button id="pick" class="active">pick A then B</button>
     <button id="generate">generate</button>
     <button id="clear">clear path</button>
+    <label><input type="checkbox" id="live" checked> live A* view</label>
   </div>
   <div class="row">A <span id="aLabel">—</span><br>B <span id="bLabel">—</span></div>
   <div class="row">via x<input id="vx" type="number" style="width:56px"> y<input id="vy" type="number" style="width:56px"> z<input id="vz" type="number" style="width:56px">
@@ -89,6 +90,7 @@ const gTerrain = new THREE.Group(), gNav = new THREE.Group(), gWmo = new THREE.G
 scene.add(gTerrain, gNav, gWmo, gNodes);
 let terrainMesh = null, pickTargets = [];
 let A = null, B = null, vias = [], pathLine = null, currentPreset = null;
+let livePoints = [], livePtsObj = null, liveCurrent = null, liveEs = null;
 
 addEventListener('resize', ()=>{ camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
@@ -213,17 +215,54 @@ function drawPath(out){
     `${out.medium} ${out.points.length} pts, ${out.distance} yd, expanded ${out.expanded}${out.direct?', direct':''}`;
 }
 
+function buildQuery(){
+  const q = new URLSearchParams({map: document.getElementById('map').value,
+    x1:A[0], y1:A[1], z1:A[2], x2:B[0], y2:B[1], z2:B[2],
+    medium: document.getElementById('medium').value,
+    cell: document.getElementById('cell').value,
+    clearance: document.getElementById('clearance').value});
+  for(const v of vias) q.append('via', v.join(','));
+  return q;
+}
+function clearLive(){
+  if(livePtsObj){ scene.remove(livePtsObj); livePtsObj = null; }
+  if(liveCurrent){ scene.remove(liveCurrent); liveCurrent = null; }
+  livePoints = [];
+}
+function renderLiveProgress(data){
+  for(const p of data.points){
+    if(livePoints.length < 5000) livePoints.push(p);
+  }
+  const arr = new Float32Array(livePoints.length * 3);
+  livePoints.forEach((p, i)=>{ const v = to3(p[0], p[1], p[2]); arr[i*3] = v.x; arr[i*3+1] = v.y; arr[i*3+2] = v.z; });
+  if(livePtsObj) scene.remove(livePtsObj);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+  livePtsObj = new THREE.Points(g, new THREE.PointsMaterial({color: 0x60a5fa, size: 3, sizeAttenuation: true}));
+  scene.add(livePtsObj);
+  if(data.current){
+    if(liveCurrent) scene.remove(liveCurrent);
+    liveCurrent = new THREE.Mesh(new THREE.SphereGeometry(2.5, 10, 10),
+      new THREE.MeshBasicMaterial({color: 0xf97316}));
+    liveCurrent.position.copy(to3(data.current[0], data.current[1], data.current[2]));
+    scene.add(liveCurrent);
+  }
+  document.getElementById('pathinfo').textContent = `searching… expanded ${data.expanded}`;
+}
 async function generate(){
   if(!A || !B) return;
+  if(liveEs){ liveEs.close(); liveEs = null; }
+  clearLive();
   document.getElementById('pathinfo').textContent = 'generating…';
+  if(document.getElementById('live').checked){
+    liveEs = new EventSource('/stream_path?' + buildQuery());
+    liveEs.addEventListener('progress', e=> renderLiveProgress(JSON.parse(e.data)));
+    liveEs.addEventListener('path', e=>{ liveEs.close(); liveEs = null; drawPath(JSON.parse(e.data)); });
+    liveEs.onerror = ()=>{ document.getElementById('pathinfo').textContent = 'stream error'; };
+    return;
+  }
   try{
-    const q = new URLSearchParams({map: document.getElementById('map').value,
-      x1:A[0], y1:A[1], z1:A[2], x2:B[0], y2:B[1], z2:B[2],
-      medium: document.getElementById('medium').value,
-      cell: document.getElementById('cell').value,
-      clearance: document.getElementById('clearance').value});
-    for(const v of vias) q.append('via', v.join(','));
-    const r = await fetch('/path3d?'+q); const out = await r.json();
+    const r = await fetch('/path3d?' + buildQuery()); const out = await r.json();
     drawPath(out);
   }catch(e){
     document.getElementById('pathinfo').textContent = 'generate failed: ' + e;
@@ -345,7 +384,7 @@ document.getElementById('saveCam').onclick = ()=>{
 document.getElementById('load').onclick = loadScene;
 document.getElementById('pick').onclick = (e)=> e.target.classList.toggle('active');
 document.getElementById('generate').onclick = generate;
-document.getElementById('clear').onclick = ()=>{ A=B=null; drawPath(null); };
+document.getElementById('clear').onclick = ()=>{ A=B=null; clearLive(); drawPath(null); };
 document.getElementById('tTerrain').onchange = e=> terrainMesh && (terrainMesh.visible=e.target.checked);
 document.getElementById('tNav').onchange = e=> gNav.children.forEach(m=>m.visible=e.target.checked);
 document.getElementById('tWmo').onchange = e=> gWmo.children.forEach(m=>m.visible=e.target.checked);

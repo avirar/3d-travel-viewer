@@ -227,6 +227,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if parsed.path == "/state":
                 with _lock:
                     return self._json(json.loads(json.dumps(_state)))
+            if parsed.path == "/stream_path":
+                return self._serve_stream_path(q)
             if parsed.path == "/events":
                 return self._serve_events()
             if parsed.path == "/scene":
@@ -245,6 +247,73 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             return self._json({"error": str(exc)}, 500)
         super().do_GET()
+
+    def _serve_stream_path(self, q):
+        """SSE stream of a live A* search: progress events as cells are
+        expanded, then a final path event. Each client gets its own run."""
+        import time as _time
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+
+        def emit(kind, payload):
+            self.wfile.write(f"event: {kind}\ndata: {json.dumps(payload)}\n\n".encode())
+            self.wfile.flush()
+
+        try:
+            map_id = int(q["map"][0])
+            stops = [(float(q["x1"][0]), float(q["y1"][0]), float(q["z1"][0]))]
+            for item in q.get("via", []):
+                stops.append(tuple(float(v) for v in item.split(",")))
+            stops.append((float(q["x2"][0]), float(q["y2"][0]), float(q["z2"][0])))
+            medium = q.get("medium", ["air"])[0]
+            cell = float(q.get("cell", ["4.0"])[0])
+            clearance = float(q.get("clearance", ["0.5"])[0])
+            pending = []
+            last_flush = _time.time()
+
+            def on_progress(new_points, current, expanded):
+                nonlocal last_flush
+                pending.extend(new_points)
+                if _time.time() - last_flush >= 0.1 and pending:
+                    emit("progress", {"points": pending, "current": list(current), "expanded": expanded})
+                    pending.clear()
+                    last_flush = _time.time()
+
+            search = Nav3DSearch(_resolver(map_id), cell_size=cell, clearance=clearance,
+                                 on_progress=on_progress)
+            points, distance, expanded, direct = [], 0.0, 0, True
+            for start, goal in zip(stops, stops[1:]):
+                res = search.find_path(start, goal, medium)
+                expanded += res.expanded
+                if not res.ok:
+                    emit("path", {"ok": False, "points": [], "distance": 0.0,
+                                  "expanded": expanded, "direct": False, "error": res.error,
+                                  "medium": medium, "map": map_id, "from": list(stops[0]),
+                                  "to": list(stops[-1]), "cell": cell, "clearance": clearance})
+                    return
+                distance += res.distance
+                direct = direct and res.direct
+                points.extend(res.points if not points else res.points[1:])
+            if pending:
+                emit("progress", {"points": pending, "current": None, "expanded": expanded})
+            out = {"ok": True, "points": points, "distance": round(distance, 2),
+                   "expanded": expanded, "direct": direct, "error": "",
+                   "medium": medium, "map": map_id, "from": list(stops[0]),
+                   "to": list(stops[-1]), "cell": cell, "clearance": clearance}
+            with _lock:
+                _state["path"] = out
+            _broadcast({"kind": "path", "path": out})
+            emit("path", out)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            try:
+                emit("path", {"ok": False, "points": [], "error": str(exc)})
+            except Exception:
+                pass
 
     def _serve_events(self):
         self.send_response(200)
