@@ -17,9 +17,13 @@ import json
 import math
 import os
 import queue
+import select
+import socket
 import socketserver
+import struct
 import sys
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -27,7 +31,7 @@ ROOT = Path(__file__).parent
 sys.path.insert(0, os.environ.get("ACORE_DATA_REPO", str(Path.home() / "acore-data")))
 
 from core.terrain import coords  # noqa: E402
-from core.terrain.area_map import Bounds, collect_mesh  # noqa: E402
+from core.terrain.area_map import AreaMapError, Bounds  # noqa: E402
 from core.terrain.detour import NavMesh  # noqa: E402
 from core.terrain.map_reader import MapReader  # noqa: E402
 from core.terrain.map_resolver import MapResolver  # noqa: E402
@@ -38,11 +42,162 @@ from core.terrain.vmap.world_model import MOD_M2, vec_mat  # noqa: E402
 
 DATA = coords.get_data_paths()
 _lock = threading.Lock()
-_state = {"path": None, "annotations": [], "tracks": {}}
+_state = {"path": None, "annotations": [], "tracks": {}, "camera": None, "node_candidates": []}
 _subscribers: list[queue.Queue] = []
 _scene_cache: dict = {}
 _resolver_cache: dict = {}
+_navmesh_cache: dict = {}
+_navmesh_lock = threading.Lock()
+_scene_cancel_lock = threading.Lock()
+_scene_active: dict[str, threading.Event] = {}
+_ZONE_CACHE: dict | None = None
+_AREA_ZONE: dict | None = None
+_MAP_READER = None
+# Large zones can exceed the old 200k collect_mesh cap. Only subsample truly
+# huge custom scenes; normal zone scenes go to the browser at full density.
+_SCENE_NAV_POLY_LIMIT = 1_000_000
+_NAVMESH_COLLECT_POLY_LIMIT = 2_000_000
+
+
+class SceneCancelled(Exception):
+    pass
+
+
+def _client_disconnect_check(connection):
+    """Return a cheap throttled callable that detects a closed client socket."""
+    last_check = 0.0
+    disconnected = False
+
+    def check():
+        nonlocal last_check, disconnected
+        if disconnected:
+            return True
+        now = time.monotonic()
+        if now - last_check < 0.2:
+            return False
+        last_check = now
+        try:
+            readable, _, _ = select.select([connection], [], [], 0)
+            if readable and not connection.recv(1, socket.MSG_PEEK):
+                disconnected = True
+        except (OSError, ValueError):
+            disconnected = True
+        return disconnected
+
+    return check
+
+
+def _map_reader():
+    global _MAP_READER
+    if _MAP_READER is None:
+        _MAP_READER = MapReader(DATA["maps"])
+    return _MAP_READER
+
+
+def _area_zone_map() -> dict:
+    global _AREA_ZONE
+    if _AREA_ZONE is not None:
+        return _AREA_ZONE
+    dbc_dir = Path(DATA["maps"]).parent / "dbc"
+    mapping = {}
+    for vals, _get_str in _read_dbc(dbc_dir / "AreaTable.dbc"):
+        zone_id = vals[0] if vals[2] == 0 else vals[2]
+        mapping[vals[0]] = (zone_id, vals[1])
+    _AREA_ZONE = mapping
+    return mapping
+
+
+def _zone_checker(map_id: int, zone_id: int):
+    rd = _map_reader()
+    az = _area_zone_map()
+
+    def in_zone(x, y):
+        area = rd.get_area(map_id, x, y)
+        z, _m = az.get(area, (0, 0))
+        return z == zone_id
+
+    return in_zone
+
+
+def _navmesh(map_id: int) -> NavMesh:
+    key = int(map_id)
+    with _navmesh_lock:
+        nav = _navmesh_cache.get(key)
+        if nav is None:
+            nav = NavMesh(key, DATA["mmaps"], max_tiles=96)
+            _navmesh_cache[key] = nav
+            while len(_navmesh_cache) > 4:
+                _navmesh_cache.pop(next(iter(_navmesh_cache)))
+        return nav
 _PATH_LOG = ROOT / "path_requests.log"
+
+
+def _read_dbc(path):
+    data = Path(path).read_bytes()
+    _magic, records, _fields, recsize, strsize = struct.unpack("<IIIII", data[:20])
+    str_off = 20 + records * recsize
+
+    def get_str(offset):
+        if offset >= strsize:
+            return ""
+        end = data.index(b"\x00", str_off + offset)
+        return data[str_off + offset:end].decode("utf-8", "replace")
+
+    rows = []
+    for i in range(records):
+        vals = struct.unpack("<" + "I" * (recsize // 4),
+                             data[20 + i * recsize:20 + (i + 1) * recsize])
+        rows.append((vals, get_str))
+    return rows
+
+
+def _zones() -> dict:
+    """Country -> zone catalog (only real zones, not sub-zones) with world bounds."""
+    global _ZONE_CACHE
+    if _ZONE_CACHE is not None:
+        return _ZONE_CACHE
+    dbc_dir = Path(DATA["maps"]).parent / "dbc"
+    area_rows = _read_dbc(dbc_dir / "AreaTable.dbc")
+    wma_rows = _read_dbc(dbc_dir / "WorldMapArea.dbc")
+    zone_names = {}
+    for vals, get_str in area_rows:
+        if vals[2] == 0:  # zone itself, not a sub-zone
+            zone_names[vals[0]] = (get_str(vals[11]), vals[1])
+    map_names = [
+        (0, "Eastern Kingdoms"),
+        (1, "Kalimdor"),
+        (530, "Outland"),
+        (571, "Northrend"),
+    ]
+    zones_by_map = {m: [] for m, _ in map_names}
+    seen = set()
+    for vals, get_str in wma_rows:
+        map_id = vals[1]
+        area_id = vals[2]
+        if map_id not in zones_by_map or area_id == 0:
+            continue
+        ent = zone_names.get(area_id)
+        if not ent or ent[1] != map_id or (map_id, area_id) in seen:
+            continue
+        seen.add((map_id, area_id))
+        y1 = struct.unpack("<f", struct.pack("<I", vals[4]))[0]
+        y2 = struct.unpack("<f", struct.pack("<I", vals[5]))[0]
+        x1 = struct.unpack("<f", struct.pack("<I", vals[6]))[0]
+        x2 = struct.unpack("<f", struct.pack("<I", vals[7]))[0]
+        zones_by_map[map_id].append({
+            "id": area_id,
+            "name": ent[0],
+            "minx": min(x1, x2),
+            "maxx": max(x1, x2),
+            "miny": min(y1, y2),
+            "maxy": max(y1, y2),
+        })
+    maps = []
+    for map_id, name in map_names:
+        zones = sorted(zones_by_map[map_id], key=lambda z: z["name"].lower())
+        maps.append({"id": map_id, "name": name, "zones": zones})
+    _ZONE_CACHE = {"maps": maps}
+    return _ZONE_CACHE
 
 
 def _broadcast(event: dict) -> None:
@@ -62,10 +217,11 @@ def _resolver(map_id: int) -> MapResolver:
 
 
 def _poi_z(map_id: int, minx: float, miny: float, maxx: float, maxy: float,
-           quest_id: int = 0) -> list:
+           quest_id: int = 0, limit: int = 4000, zone: int = 0) -> list:
     """Baked XYZ quest destination candidates in bounds."""
     try:
         from core.api import sql
+        limit = max(1, min(int(limit), 150000))
         q = f"""
             SELECT z.Id, z.QuestId, z.PoiIdx, z.ObjectiveIndex, z.PointIdx,
                    z.`Rank` AS rk, z.Confidence, z.Evidence, z.X, z.Y, z.Z
@@ -75,15 +231,18 @@ def _poi_z(map_id: int, minx: float, miny: float, maxx: float, maxy: float,
               AND z.Y BETWEEN {miny} AND {maxy}
               {"AND z.QuestId = " + str(int(quest_id)) if quest_id else ""}
             ORDER BY z.Confidence DESC, z.`Rank`, z.QuestId, z.ObjectiveIndex
-            LIMIT 4000
+            LIMIT {limit}
         """
         rows = sql(q, db="acore_playerbots")
     except Exception as exc:
         print(f"poi_z unavailable: {exc}", flush=True)
         return []
+    in_zone = _zone_checker(map_id, int(zone)) if zone else None
     seen = set()
     out = []
     for r in rows:
+        if in_zone and not in_zone(r["X"], r["Y"]):
+            continue
         key = (r["QuestId"], r["PoiIdx"], r["ObjectiveIndex"], r["rk"],
                round(r["X"], 2), round(r["Y"], 2), round(r["Z"], 2))
         if key in seen:
@@ -108,7 +267,53 @@ def _travel_nodes(map_id: int) -> list:
         return []
 
 
-def _wmo_triangles(map_id: int, bounds: Bounds, cap: int = 120_000) -> list:
+def _navmesh_polys(map_id: int, bounds: Bounds, zone_filter=None, check_cancel=None) -> list:
+    """Collect rounded navmesh polygons in bounds, with cancellation checks."""
+    nav = _navmesh(map_id)
+    raw_polys = []
+    with _navmesh_lock:
+        if nav.params is None:
+            raise AreaMapError("no navmesh data for this map")
+        pa = nav.calc_tile_loc((bounds.miny, 0.0, bounds.minx))
+        pb = nav.calc_tile_loc((bounds.maxy, 0.0, bounds.maxx))
+        tx_lo, tx_hi = sorted((pa[0], pb[0]))
+        ty_lo, ty_hi = sorted((pa[1], pb[1]))
+        for tx in range(tx_lo, tx_hi + 1):
+            for ty in range(ty_lo, ty_hi + 1):
+                if check_cancel:
+                    check_cancel()
+                tile = nav.ensure_tile(tx, ty)
+                if tile is None:
+                    continue
+                verts = tile.data.vertices
+                for poly_i, poly in enumerate(tile.data.polygons):
+                    if check_cancel and (poly_i & 1023) == 0:
+                        check_cancel()
+                    if poly.is_offmesh:
+                        continue
+                    pv = [verts[i] for i in poly.verts if i < len(verts)]
+                    if len(pv) < 3:
+                        continue
+                    xs = [v[2] for v in pv]
+                    ys = [v[0] for v in pv]
+                    if (max(xs) < bounds.minx or min(xs) > bounds.maxx or
+                            max(ys) < bounds.miny or min(ys) > bounds.maxy):
+                        continue
+                    wp = [[round(v[2], 2), round(v[0], 2), round(v[1], 2)] for v in pv]
+                    if zone_filter is not None:
+                        cx = sum(p[0] for p in wp) / len(wp)
+                        cy = sum(p[1] for p in wp) / len(wp)
+                        if not zone_filter(cx, cy):
+                            continue
+                    raw_polys.append(wp)
+                    if len(raw_polys) > _NAVMESH_COLLECT_POLY_LIMIT:
+                        raise AreaMapError(
+                            f"scene: more than {_NAVMESH_COLLECT_POLY_LIMIT} navmesh polys in bounds")
+    return raw_polys
+
+
+def _wmo_triangles(map_id: int, bounds: Bounds, cap: int = 120_000, zone_filter=None,
+                   check_cancel=None) -> list:
     """VMAP collision triangles in bounds, transformed to world coords.
 
     Source: StaticMapTree instances -> WorldModel group vertices/TRIM,
@@ -123,10 +328,14 @@ def _wmo_triangles(map_id: int, bounds: Bounds, cap: int = 120_000) -> list:
     c0, c1 = world_to_gridcoord(bounds.minx, bounds.miny), world_to_gridcoord(bounds.maxx, bounds.maxy)
     for gx in range(min(c0.x, c1.x), max(c0.x, c1.x) + 1):
         for gy in range(min(c0.y, c1.y), max(c0.y, c1.y) + 1):
+            if check_cancel:
+                check_cancel()
             tree.load_tile(gx, gy)
     tris = []
     from core.terrain.vmap.tree import to_world
-    for inst in tree.tree_values:
+    for inst_i, inst in enumerate(tree.tree_values):
+        if check_cancel and (inst_i & 31) == 0:
+            check_cancel()
         if inst is None or (inst.flags & MOD_M2):
             continue
         s = inst.spawn
@@ -140,6 +349,8 @@ def _wmo_triangles(map_id: int, bounds: Bounds, cap: int = 120_000) -> list:
         if not model:
             continue
         for group in model.groups:
+            if check_cancel:
+                check_cancel()
             if not group.vertices or not group.triangles:
                 continue
             verts = []
@@ -148,52 +359,94 @@ def _wmo_triangles(map_id: int, bounds: Bounds, cap: int = 120_000) -> list:
                     math3d.v_mul(vec_mat(v, inst.inv_rot), s.scale), s.pos)
                 w = to_world(*internal)
                 verts.append((round(w[0], 2), round(w[1], 2), round(w[2], 2)))
-            for a, b, c in group.triangles:
+            for tri_i, (a, b, c) in enumerate(group.triangles):
+                if check_cancel and (tri_i & 4095) == 0:
+                    check_cancel()
                 if a < len(verts) and b < len(verts) and c < len(verts):
-                    tris.append([verts[a], verts[b], verts[c]])
+                    ta, tb, tc = verts[a], verts[b], verts[c]
+                    if zone_filter is not None:
+                        cx = (ta[0] + tb[0] + tc[0]) / 3.0
+                        cy = (ta[1] + tb[1] + tc[1]) / 3.0
+                        if not zone_filter(cx, cy):
+                            continue
+                    tris.append([ta, tb, tc])
                     if len(tris) >= cap:
                         return tris
     return tris
 
 
-def build_scene(map_id: int, minx: float, miny: float, maxx: float, maxy: float) -> dict:
-    key = (map_id, round(minx), round(miny), round(maxx), round(maxy))
+def build_scene(map_id: int, minx: float, miny: float, maxx: float, maxy: float,
+                step: float = 4.0, lite: bool = False,
+                nav_stride: int = 1, wmo_cap: int = 120_000, zone: int = 0,
+                cancel_check=None) -> dict:
+    nav_stride = max(1, int(nav_stride))
+    wmo_cap = max(1000, min(int(wmo_cap), 200_000))
+
+    def check_cancel():
+        if cancel_check is not None and cancel_check():
+            raise SceneCancelled()
+
+    key = (map_id, round(minx), round(miny), round(maxx), round(maxy),
+           round(step, 2), bool(lite), nav_stride, wmo_cap, int(zone))
     with _lock:
         if key in _scene_cache:
             return _scene_cache[key]
     bounds = Bounds(minx, miny, maxx, maxy)
-    step = 4.0
-    rd = MapReader(DATA["maps"])
+    rd = _map_reader()
+    zone_filter = _zone_checker(map_id, int(zone)) if zone else None
     nx = int((maxx - minx) / step) + 1
     ny = int((maxy - miny) / step) + 1
     # null = hole / no tile: the renderer drops triangles touching one
     # instead of stretching geometry to the INVALID_HEIGHT sentinel.
-    grid = [[(lambda h: round(h, 2) if h > -100000 else None)(
-        rd.get_height(map_id, minx + ix * step, miny + iy * step))
-        for ix in range(nx)] for iy in range(ny)]
-    nav = NavMesh(map_id, DATA["mmaps"])
-    mesh = collect_mesh(nav, bounds, max_polys=200_000)
-    polys = [[[round(p[0], 2), round(p[1], 2), round(p[2], 2)] for p in wpts]
-             for wpts, _ in mesh["polys"]]
-    # Coarse liquid surface: level at each 16yd sample, or null.
-    res = _resolver(map_id)
-    liquid = []
-    for iy in range(int((maxy - miny) / 16) + 1):
+    grid = []
+    for iy in range(ny):
+        check_cancel()
+        y = miny + iy * step
         row = []
-        for ix in range(int((maxx - minx) / 16) + 1):
-            liq = res.get_liquid_data(minx + ix * 16, miny + iy * 16, 2000.0)
-            row.append(round(liq.level, 2) if liq.status and liq.level > -100000 else None)
-        liquid.append(row)
+        for ix in range(nx):
+            x = minx + ix * step
+            if zone_filter is not None and not zone_filter(x, y):
+                row.append(None)
+                continue
+            h = rd.get_height(map_id, x, y)
+            row.append(round(h, 2) if h > -100000 else None)
+        grid.append(row)
+    check_cancel()
+    if lite:
+        scene = {
+            "map": map_id, "bounds": [minx, miny, maxx, maxy],
+            "terrain": {"step": step, "minx": minx, "miny": miny, "nx": nx, "ny": ny, "grid": grid},
+            "navmesh": {"polys": []},
+            "wmo": [],
+            "nodes": [],
+        }
+        with _lock:
+            _scene_cache[key] = scene
+        return scene
+    raw_polys = _navmesh_polys(map_id, bounds, zone_filter=zone_filter, check_cancel=check_cancel)
+    check_cancel()
+    if len(raw_polys) > _SCENE_NAV_POLY_LIMIT:
+        nav_stride = max(nav_stride, math.ceil(len(raw_polys) / _SCENE_NAV_POLY_LIMIT))
+    if nav_stride > 1:
+        raw_polys = raw_polys[::nav_stride]
+    nodes = _travel_nodes(map_id)
+    if zone_filter is not None:
+        nodes = [n for n in nodes if zone_filter(n["x"], n["y"])]
+    wmo = _wmo_triangles(map_id, bounds, cap=wmo_cap, zone_filter=zone_filter,
+                         check_cancel=check_cancel)
+    check_cancel()
     scene = {
         "map": map_id, "bounds": [minx, miny, maxx, maxy],
         "terrain": {"step": step, "minx": minx, "miny": miny, "nx": nx, "ny": ny, "grid": grid},
-        "navmesh": {"polys": polys},
-        "wmo": _wmo_triangles(map_id, bounds),
-        "liquid": {"step": 16.0, "minx": minx, "miny": miny, "grid": liquid},
-        "nodes": _travel_nodes(map_id),
+        "navmesh": {"polys": raw_polys},
+        "wmo": wmo,
+        "nodes": nodes,
     }
+    check_cancel()
     with _lock:
         _scene_cache[key] = scene
+        while len(_scene_cache) > 6:
+            _scene_cache.pop(next(iter(_scene_cache)))
     return scene
 
 
@@ -237,16 +490,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().__init__(*a, directory=str(ROOT), **kw)
 
     def _json(self, obj, status=200):
-        body = json.dumps(obj).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        body = json.dumps(obj, separators=(",", ":")).encode()
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path not in ("/annotate", "/track", "/track_clear"):
+        if parsed.path not in ("/annotate", "/track", "/track_clear", "/camera",
+                               "/node_candidate", "/node_candidates_clear"):
             self.send_error(404)
             return
         length = int(self.headers.get("Content-Length", 0))
@@ -254,6 +511,53 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             data = json.loads(self.rfile.read(length) or b"{}")
         except Exception as exc:
             self._json({"error": str(exc)}, 400)
+            return
+        if parsed.path == "/camera":
+            try:
+                entry = {
+                    "map": int(data.get("map") or 0),
+                    "preset": data.get("preset"),
+                    "target": [float(v) for v in data["target"]],
+                    "position": [float(v) for v in data["position"]],
+                    "distance": float(data.get("distance") or 0.0),
+                    "bounds": [float(v) for v in (data.get("bounds") or [])],
+                    "scene": data.get("scene") or {},
+                    "updated": time.time(),
+                }
+                if len(entry["target"]) != 3 or len(entry["position"]) != 3:
+                    raise ValueError("target and position need 3 values")
+            except Exception as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            with _lock:
+                _state["camera"] = entry
+            self._json({"ok": True, "camera": entry})
+            return
+        if parsed.path == "/node_candidate":
+            try:
+                point = [float(v) for v in data["point"]]
+                if len(point) != 3:
+                    raise ValueError("point needs 3 values")
+                entry = {
+                    "map": int(data.get("map") or 0),
+                    "point": point,
+                    "note": str(data.get("note", "")),
+                    "preset": data.get("preset"),
+                    "updated": time.time(),
+                }
+            except Exception as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            with _lock:
+                _state["node_candidates"].append(entry)
+            _broadcast({"kind": "node_candidate", "candidate": entry})
+            self._json({"ok": True, "candidate": entry})
+            return
+        if parsed.path == "/node_candidates_clear":
+            with _lock:
+                _state["node_candidates"] = []
+            _broadcast({"kind": "node_candidates_clear"})
+            self._json({"ok": True})
             return
         if parsed.path == "/track":
             try:
@@ -307,14 +611,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if parsed.path == "/events":
                 return self._serve_events()
             if parsed.path == "/scene":
-                return self._json(build_scene(
-                    int(q["map"][0]), float(q["minx"][0]), float(q["miny"][0]),
-                    float(q["maxx"][0]), float(q["maxy"][0])))
+                return self._serve_scene(q)
+            if parsed.path == "/zones":
+                return self._json(_zones())
             if parsed.path == "/poi_z":
                 return self._json(_poi_z(
                     int(q["map"][0]), float(q["minx"][0]), float(q["miny"][0]),
                     float(q["maxx"][0]), float(q["maxy"][0]),
-                    int(q.get("quest", ["0"])[0] or 0)))
+                    int(q.get("quest", ["0"])[0] or 0),
+                    int(q.get("limit", ["4000"])[0] or 4000),
+                    int(q.get("zone", ["0"])[0] or 0)))
             if parsed.path == "/path3d":
                 return self._json(generate_path(
                     int(q["map"][0]),
@@ -327,6 +633,40 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             return self._json({"error": str(exc)}, 500)
         super().do_GET()
+
+    def _serve_scene(self, q):
+        client_key = self.client_address[0]
+        cancel_event = threading.Event()
+        with _scene_cancel_lock:
+            previous = _scene_active.get(client_key)
+            if previous is not None:
+                previous.set()
+            _scene_active[client_key] = cancel_event
+        disconnected = _client_disconnect_check(self.connection)
+
+        def should_cancel():
+            return cancel_event.is_set() or disconnected()
+
+        try:
+            scene = build_scene(
+                int(q["map"][0]), float(q["minx"][0]), float(q["miny"][0]),
+                float(q["maxx"][0]), float(q["maxy"][0]),
+                float(q.get("step", ["4"])[0] or 4),
+                q.get("lite", ["0"])[0] in ("1", "true", "yes"),
+                int(q.get("nav_stride", ["1"])[0] or 1),
+                int(q.get("wmo_cap", ["120000"])[0] or 120000),
+                int(q.get("zone", ["0"])[0] or 0),
+                should_cancel)
+            if should_cancel():
+                return None
+            return self._json(scene)
+        except SceneCancelled:
+            print(f"scene cancelled from {client_key}: {parsed_query_summary(q)}", flush=True)
+            return None
+        finally:
+            with _scene_cancel_lock:
+                if _scene_active.get(client_key) is cancel_event:
+                    _scene_active.pop(client_key, None)
 
     def _serve_stream_path(self, q):
         """SSE stream of a live A* search: progress events as cells are
@@ -359,6 +699,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 nonlocal last_flush
                 pending.extend(new_points)
                 if _time.time() - last_flush >= 0.1 and pending:
+                    # A closed EventSource (stop button or preset switch) sends
+                    # FIN. Stop the A* search instead of draining the CPU.
+                    readable, _, _ = select.select([self.connection], [], [], 0)
+                    if readable:
+                        raise ConnectionResetError("client closed")
                     emit("progress", {"points": pending, "current": list(current), "expanded": expanded})
                     pending.clear()
                     last_flush = _time.time()

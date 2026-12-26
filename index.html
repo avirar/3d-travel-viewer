@@ -5,11 +5,17 @@
 <title>3D travel path viewer</title>
 <style>
   html,body{margin:0;height:100%;overflow:hidden;background:#101418;font-family:Helvetica,Arial,sans-serif}
-  #ui{position:fixed;top:8px;left:8px;background:rgba(16,20,24,.88);color:#e6edf3;padding:10px 12px;
-      border:1px solid #30363d;border-radius:6px;font-size:12px;z-index:10;max-width:300px}
+  #ui{position:fixed;top:8px;left:8px;background:rgba(16,20,24,.9);color:#e6edf3;padding:8px 10px;
+      border:1px solid #30363d;border-radius:6px;font-size:12px;z-index:10;width:340px;
+      max-width:calc(100vw - 16px);max-height:calc(100vh - 42px);display:flex;flex-direction:column}
   #ui label{display:block;margin:3px 0;cursor:pointer}
-  #ui h3{margin:0 0 6px;font-size:13px}
-  #ui .row{margin-top:8px;border-top:1px solid #30363d;padding-top:6px}
+  #ui h3{margin:0 0 4px;font-size:13px}
+  #tabs{display:flex;gap:4px;margin-bottom:4px}
+  #tabs button{flex:1;margin:0;text-align:center}
+  .tabpane{display:none;flex:1 1 auto;overflow-y:auto;min-height:0;padding-right:4px}
+  .tabpane.active{display:block}
+  #pathinfo{margin:4px 0;color:#8b949e;min-height:15px;word-break:break-word}
+  #ui .row{margin-top:6px;border-top:1px solid #30363d;padding-top:5px}
   #ui button,#ui select,#ui input{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:4px;
       padding:3px 8px;font-size:12px;cursor:pointer;margin:2px 2px 2px 0}
   #ui button.active{background:#1f6feb;border-color:#1f6feb}
@@ -23,54 +29,93 @@
 <body>
 <div id="ui">
   <h3>3D travel path viewer</h3>
-  <label><input type="checkbox" id="tTerrain" checked> terrain</label>
-  <label><input type="checkbox" id="tNav" checked> navmesh</label>
-  <label><input type="checkbox" id="tWmo" checked> VMAP / WMO</label>
-  <label><input type="checkbox" id="tNodes" checked> travel nodes</label>
-  <label><input type="checkbox" id="tTrack" checked> bot trail</label>
-  <label><input type="checkbox" id="tPoiz" checked> POI Z destinations (red rank1 → grey rank4+)</label>
-  <div class="row">
-    POI Z quest <input id="quest" type="number" value="0" style="width:64px"> (0 = all in view)
-    <button id="loadPoiz">reload POI Z</button>
+  <div id="tabs">
+    <button class="tabbtn active" data-tab="scene">Scene</button>
+    <button class="tabbtn" data-tab="path">Path</button>
+    <button class="tabbtn" data-tab="tools">Capture</button>
   </div>
-  <div class="row">
-    map <input id="map" type="number" value="571" style="width:56px"><br>
-    centre x <input id="cx" type="number" value="7120" style="width:64px">
-    y <input id="cy" type="number" value="-670" style="width:64px"><br>
-    size <input id="size" type="number" value="700" style="width:64px"> yd
-    <button id="load">load scene</button>
+  <div id="pathinfo"></div>
+
+  <div class="tabpane active" id="tab-scene">
+    <label><input type="checkbox" id="tTerrain" checked> terrain</label>
+    <label><input type="checkbox" id="tNav" checked> navmesh</label>
+    <label><input type="checkbox" id="tWmo" checked> VMAP / WMO</label>
+    <label><input type="checkbox" id="tNodes" checked> travel nodes</label>
+    <label><input type="checkbox" id="tTrack" checked> bot trail</label>
+    <label><input type="checkbox" id="tPoiz" checked> POI Z destinations (red rank1 → grey rank4+)</label>
+    <div class="row">
+      POI Z quest <input id="quest" type="number" value="0" style="width:64px"> (0 = all in view)
+      <button id="loadPoiz">reload POI Z</button><br>
+      filter <select id="poiFilter">
+        <option value="all">all</option>
+        <option value="fallback">fallback only</option>
+        <option value="low">low confidence (&lt;60)</option>
+        <option value="evidence">evidence only</option>
+      </select>
+    </div>
+    <div class="row">
+      <b>zone browser</b><br>
+      map <select id="zoneMap"></select><br>
+      zone <select id="zoneSelect"></select>
+      <button id="loadZone">load zone</button>
+    </div>
+    <div class="row">
+      custom scene: map <input id="map" type="number" value="571" style="width:56px"><br>
+      centre x <input id="cx" type="number" value="7120" style="width:64px">
+      y <input id="cy" type="number" value="-670" style="width:64px"><br>
+      size <input id="size" type="number" value="700" style="width:64px"> yd
+      <button id="load">load scene</button>
+    </div>
+    <div class="row">
+      <button id="saveCam">save camera as default for this preset</button>
+    </div>
+    <div class="row">
+      presets:
+      <button data-preset="uldis">Uldis GO 192181 (Heart of the Storm)</button>
+      <button data-preset="stormpeaks">Storm Peaks 121→129</button>
+      <button data-preset="shadowhold">Shadow Hold (Felwood)</button>
+      <button data-preset="stormwind">Stormwind</button>
+      <button data-preset="orgrimmar">Orgrimmar</button>
+      <button data-preset="ironforge">Ironforge</button>
+      <button data-preset="undercity">Undercity</button>
+      <button data-preset="silvermoon">Silvermoon</button>
+      <button data-preset="exodar">Exodar</button>
+      <button data-preset="elwynn">Elwynn hills</button>
+      <button data-preset="swim">Swim lake</button>
+    </div>
   </div>
-  <div class="row">
-    <button id="saveCam">save camera as default for this preset</button>
+
+  <div class="tabpane" id="tab-path">
+    <div class="row">
+      medium <select id="medium"><option value="air">air (flight)</option><option value="swim">swim</option></select>
+      cell <input id="cell" type="number" value="2" step="0.5" style="width:44px">
+      clearance <input id="clearance" type="number" value="0.5" step="0.1" style="width:44px"><br>
+      <button id="pick" class="active">pick A then B</button>
+      <button id="generate">generate</button>
+      <button id="stop">stop</button>
+      <button id="clear">clear path</button>
+      <label><input type="checkbox" id="live" checked> live A* view</label>
+    </div>
+    <div class="row">A <span id="aLabel">—</span><br>B <span id="bLabel">—</span></div>
+    <div class="row">via x<input id="vx" type="number" style="width:56px"> y<input id="vy" type="number" style="width:56px"> z<input id="vz" type="number" style="width:56px">
+      <button id="addVia">add via</button> <span id="viaLabel"></span></div>
+    <div class="row">
+      centre on: <button id="centreA">A</button> <button id="centreB">B</button> <button id="centrePath">path</button> <button id="centreLast">last pick (R)</button><br>
+      centre Z <input id="centreZ" type="number" value="1000" step="10" style="width:64px"> <button id="setZ">set Z</button>
+      <span style="color:#8b949e">PgUp/PgDn ±100, Q/E ±, WASD move centre, Shift=faster, double-click terrain to centre there (incl. Z).</span>
+    </div>
   </div>
-  <div class="row">
-    presets:
-    <button data-preset="uldis">Uldis GO 192181 (Heart of the Storm)</button>
-    <button data-preset="stormpeaks">Storm Peaks 121→129</button>
-    <button data-preset="elwynn">Elwynn hills</button>
-    <button data-preset="swim">Swim lake</button>
-  </div>
-  <div class="row">
-    medium <select id="medium"><option value="air">air (flight)</option><option value="swim">swim</option></select>
-    cell <input id="cell" type="number" value="2" step="0.5" style="width:44px">
-    clearance <input id="clearance" type="number" value="0.5" step="0.1" style="width:44px"><br>
-    <button id="pick" class="active">pick A then B</button>
-    <button id="generate">generate</button>
-    <button id="clear">clear path</button>
-    <label><input type="checkbox" id="live" checked> live A* view</label>
-  </div>
-  <div class="row">A <span id="aLabel">—</span><br>B <span id="bLabel">—</span></div>
-  <div class="row">via x<input id="vx" type="number" style="width:56px"> y<input id="vy" type="number" style="width:56px"> z<input id="vz" type="number" style="width:56px">
-    <button id="addVia">add via</button> <span id="viaLabel"></span></div>
-  <div id="pathinfo" style="margin-top:6px;color:#8b949e"></div>
-  <div class="row">
-    centre on: <button id="centreA">A</button> <button id="centreB">B</button> <button id="centrePath">path</button> <button id="centreLast">last pick (R)</button><br>
-    centre Z <input id="centreZ" type="number" value="1000" step="10" style="width:64px"> <button id="setZ">set Z</button>
-    <span style="color:#8b949e">PgUp/PgDn ±100, Q/E ±, WASD move centre, Shift=faster, double-click terrain to centre there (incl. Z).</span>
-  </div>
-  <div class="row">
-    annotate picked B: <input id="noteText" placeholder="issue at this point" style="width:150px">
-    <button id="annotate">add note</button>
+
+  <div class="tabpane" id="tab-tools">
+    <div class="row">
+      annotate picked B: <input id="noteText" placeholder="issue at this point" style="width:150px">
+      <button id="annotate">add note</button>
+    </div>
+    <div class="row">
+      <button id="captureNode">capture node point at centre</button>
+      <button id="clearCaptured">clear captured</button>
+      <span id="captureInfo"></span>
+    </div>
   </div>
 </div>
 <div id="shared">shared session: <span id="conn">connecting…</span></div>
@@ -85,20 +130,25 @@ const toW = (p)=> [p.x, -p.z, p.y];
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x101418);
-const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.5, 20000);
+const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.5, 60000);
 camera.position.set(-8800, 400, -200);
 const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setSize(innerWidth, innerHeight);
 document.body.appendChild(renderer.domElement);
 const ctrl = new THREE.OrbitControls(camera, renderer.domElement);
 ctrl.target.copy(camera.position).add(new THREE.Vector3(0,-200,0));
-const gTerrain = new THREE.Group(), gNav = new THREE.Group(), gWmo = new THREE.Group(), gNodes = new THREE.Group(), gTrack = new THREE.Group(), gPoiz = new THREE.Group();
-scene.add(gTerrain, gNav, gWmo, gNodes, gTrack, gPoiz);
-let poizLoaded = false, poizBounds = null, poizMap = null;
+const gTerrain = new THREE.Group(), gNav = new THREE.Group(), gWmo = new THREE.Group(), gNodes = new THREE.Group(), gTrack = new THREE.Group(), gPoiz = new THREE.Group(), gCapture = new THREE.Group();
+scene.add(gTerrain, gNav, gWmo, gNodes, gTrack, gPoiz, gCapture);
+let capturedNodes = [];
+let allPoizRows = [];
+let ZONE_DATA = null;
+let currentZone = null;
+let poizLoaded = false, poizBounds = null, poizMap = null, poizZone = 0;
 const tracks = {}; // name -> {map, points: [[x,y,z]], line, dot}
 let terrainMesh = null, pickTargets = [];
 let A = null, B = null, vias = [], pathLine = null, currentPreset = null;
-let livePoints = [], livePtsObj = null, liveCurrent = null, liveEs = null;
+let livePoints = [], livePtsObj = null, liveCurrent = null, liveEs = null, pathAbort = null;
+let genSeq = 0, sceneAbort = null, sceneSeq = 0;
 
 addEventListener('resize', ()=>{ camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
@@ -108,19 +158,16 @@ function buildTerrain(t){
   gTerrain.clear(); pickTargets = pickTargets.filter(m=>m!==terrainMesh);
   const {step,minx,miny,nx,ny,grid}=t;
   const pos=[], idx=[];
+  const ids = new Int32Array(nx * ny).fill(-1);
+  let count = 0;
   for(let iy=0; iy<ny; iy++) for(let ix=0; ix<nx; ix++){
     if(grid[iy][ix] === null) continue; // hole: no vertex at all
     const v=to3(minx+ix*step, miny+iy*step, grid[iy][ix]); pos.push(v.x,v.y,v.z);
+    ids[iy*nx + ix] = count++;
   }
-  // Re-index by counting non-hole vertices in row-major order.
-  const indexOf = (ix, iy)=>{
-    let n = 0;
-    for(let j=0; j<iy; j++) for(let k=0; k<nx; k++) if(grid[j][k] !== null) n++;
-    for(let k=0; k<ix; k++) if(grid[iy][k] !== null) n++;
-    return grid[iy][ix] === null ? -1 : n;
-  };
   for(let iy=0; iy<ny-1; iy++) for(let ix=0; ix<nx-1; ix++){
-    const a=indexOf(ix,iy), b=indexOf(ix+1,iy), c=indexOf(ix,iy+1), d=indexOf(ix+1,iy+1);
+    const a=ids[iy*nx + ix], b=ids[iy*nx + ix + 1];
+    const c=ids[(iy+1)*nx + ix], d=ids[(iy+1)*nx + ix + 1];
     if(a>=0 && b>=0 && c>=0) idx.push(a,c,b);
     if(b>=0 && c>=0 && d>=0) idx.push(b,c,d);
   }
@@ -160,8 +207,8 @@ function buildWmo(tris){
   const g=new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
   g.setIndex(idx); g.computeVertexNormals();
-  const mesh=new THREE.Mesh(g, new THREE.MeshBasicMaterial({color:0x9e6a03, wireframe:true,
-        transparent:true, opacity:.5, side:THREE.DoubleSide}));
+  const mesh=new THREE.Mesh(g, new THREE.MeshBasicMaterial({color:0xff9a2e, wireframe:true,
+        transparent:true, opacity:.85, side:THREE.DoubleSide}));
   mesh.visible = document.getElementById('tWmo').checked;
   gWmo.add(mesh);
 }
@@ -169,7 +216,7 @@ function buildWmo(tris){
 function buildNodes(nodes){
   gNodes.clear();
   const geo = new THREE.SphereGeometry(2, 8, 8);
-  const mat = new THREE.MeshBasicMaterial({color:0xffd166});
+  const mat = new THREE.MeshBasicMaterial({color:0xd946ef});
   for(const n of nodes||[]){
     const m = new THREE.Mesh(geo, mat);
     m.position.copy(to3(n.x, n.y, n.z)); m.userData = n;
@@ -178,42 +225,172 @@ function buildNodes(nodes){
   gNodes.visible = document.getElementById('tNodes').checked;
 }
 
-const POIZ_COLORS = {1: 0xef4444, 2: 0xf59e0b, 3: 0xeab308, 4: 0x94a3b8};
+const POIZ_COLORS = {1: 0xef4444, 2: 0xf59e0b, 3: 0xea580c, 4: 0x94a3b8};
 function buildPoiz(rows){
   gPoiz.clear();
-  const geo = new THREE.SphereGeometry(2.5, 8, 8);
-  const mats = {};
-  for(const r of rows||[]){
-    const col = POIZ_COLORS[r.rank] || 0x94a3b8;
-    if(!mats[col]) mats[col] = new THREE.MeshBasicMaterial({color: col});
-    const m = new THREE.Mesh(geo, mats[col]);
-    const p = to3(r.x, r.y, r.z);
-    m.position.copy(p);
-    m.userData = r;
-    gPoiz.add(m);
+  const all = rows || [];
+  const mode = document.getElementById('poiFilter').value;
+  const shown = all.filter(r=>{
+    if(mode === 'fallback') return (r.evidence || '').includes('fallback');
+    if(mode === 'low') return r.confidence < 60;
+    if(mode === 'evidence') return !(r.evidence || '').includes('fallback');
+    return true;
+  });
+  if(shown.length > 1500){
+    const pos = new Float32Array(shown.length * 3);
+    const col = new Float32Array(shown.length * 3);
+    const c = new THREE.Color();
+    for(let i = 0; i < shown.length; i++){
+      const r = shown[i];
+      const p = to3(r.x, r.y, r.z);
+      pos[i*3] = p.x; pos[i*3+1] = p.y; pos[i*3+2] = p.z;
+      c.setHex(POIZ_COLORS[r.rank] || 0x94a3b8);
+      col[i*3] = c.r; col[i*3+1] = c.g; col[i*3+2] = c.b;
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geom.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    gPoiz.add(new THREE.Points(geom, new THREE.PointsMaterial({
+      size: 4.5, sizeAttenuation: false, vertexColors: true})));
+  }else{
+    const geo = new THREE.SphereGeometry(2.5, 8, 8);
+    const mats = {};
+    for(const r of shown){
+      const col = POIZ_COLORS[r.rank] || 0x94a3b8;
+      if(!mats[col]) mats[col] = new THREE.MeshBasicMaterial({color: col});
+      const m = new THREE.Mesh(geo, mats[col]);
+      const p = to3(r.x, r.y, r.z);
+      m.position.copy(p);
+      m.userData = r;
+      gPoiz.add(m);
+    }
   }
   gPoiz.visible = document.getElementById('tPoiz').checked;
-  document.getElementById('pathinfo').textContent = `${(rows||[]).length} POI Z candidates`;
+  document.getElementById('pathinfo').textContent =
+    `${shown.length} / ${all.length} POI Z candidates`;
 }
 async function loadPoiz(){
   if(poizMap === null || !poizBounds) return;
   const quest = +document.getElementById('quest').value || 0;
   const [minx,miny,maxx,maxy] = poizBounds;
   try{
-    const rows = await loadJSON(`/poi_z?map=${poizMap}&minx=${minx}&miny=${miny}&maxx=${maxx}&maxy=${maxy}&quest=${quest}`);
-    buildPoiz(rows);
+    const rows = await loadJSON(`/poi_z?map=${poizMap}&minx=${minx}&miny=${miny}&maxx=${maxx}&maxy=${maxy}&quest=${quest}&limit=150000&zone=${poizZone || 0}`);
+    allPoizRows = rows;
+    buildPoiz(allPoizRows);
   }catch(e){ document.getElementById('pathinfo').textContent = 'poi_z failed: ' + e; }
 }
+function populateZones(zoneId=null){
+  const mapId = +document.getElementById('zoneMap').value;
+  const info = ZONE_DATA && ZONE_DATA.maps.find(m => m.id === mapId);
+  const sel = document.getElementById('zoneSelect');
+  sel.innerHTML = '';
+  for(const z of (info ? info.zones : [])){
+    const opt = document.createElement('option');
+    opt.value = z.id;
+    opt.textContent = z.name;
+    sel.appendChild(opt);
+  }
+  if(zoneId && [...sel.options].some(o => o.value === String(zoneId)))
+    sel.value = String(zoneId);
+}
+
+async function loadZoneCatalog(){
+  try{
+    ZONE_DATA = await loadJSON('/zones');
+  }catch(e){ return; }
+  const mapSel = document.getElementById('zoneMap');
+  mapSel.innerHTML = '';
+  for(const m of ZONE_DATA.maps){
+    const opt = document.createElement('option');
+    opt.value = m.id;
+    opt.textContent = `${m.name} (${m.id})`;
+    mapSel.appendChild(opt);
+  }
+  const defaultMap = ZONE_DATA.maps.find(m => m.id === 1) ? 1 : ZONE_DATA.maps[0].id;
+  mapSel.value = String(defaultMap);
+  const felwood = (ZONE_DATA.maps.find(m => m.id === defaultMap)?.zones || [])
+    .find(z => z.name === 'Felwood');
+  populateZones(felwood ? felwood.id : null);
+  mapSel.onchange = ()=>{ populateZones(); loadZoneScene(); };
+  const zoneSel = document.getElementById('zoneSelect');
+  zoneSel.onchange = loadZoneScene;
+  document.getElementById('loadZone').onclick = loadZoneScene;
+}
+
+function loadZoneScene(){
+  if(!ZONE_DATA) return;
+  const mapId = +document.getElementById('zoneMap').value;
+  const zoneId = +document.getElementById('zoneSelect').value;
+  const info = ZONE_DATA.maps.find(m => m.id === mapId);
+  const zone = info && info.zones.find(z => z.id === zoneId);
+  if(!zone) return;
+  stopGeneration(null);
+  drawPath(null);
+  currentPreset = null;
+  currentZone = { ...zone, map: mapId };
+  for(const id of ['tTerrain', 'tNav', 'tWmo', 'tNodes', 'tPoiz'])
+    document.getElementById(id).checked = true;
+  if(terrainMesh) terrainMesh.visible = true;
+  const spanx = zone.maxx - zone.minx;
+  const spany = zone.maxy - zone.miny;
+  const margin = Math.max(60, Math.max(spanx, spany) * 0.06);
+  const cx = (zone.minx + zone.maxx) / 2;
+  const cy = (zone.miny + zone.maxy) / 2;
+  const size = Math.ceil(Math.max(spanx, spany) + margin * 2);
+  document.getElementById('map').value = mapId;
+  document.getElementById('cx').value = cx.toFixed(0);
+  document.getElementById('cy').value = cy.toFixed(0);
+  document.getElementById('size').value = size;
+  loadScene();
+}
+
 async function loadScene(){
+  stopGeneration(null);
+  if(sceneAbort) sceneAbort.abort();
+  sceneAbort = new AbortController();
+  const myScene = ++sceneSeq;
   const map = +document.getElementById('map').value;
   const cx = +document.getElementById('cx').value, cy = +document.getElementById('cy').value;
   const half = +document.getElementById('size').value/2;
+  const presetCfg = currentPreset && PRESETS[currentPreset] ? PRESETS[currentPreset] : null;
+  const overview = !!(presetCfg && presetCfg.overview);
+  const zoneStep = Math.max(4, Math.min(8, Math.round((half * 2) / 500)));
+  const sceneStep = currentZone ? zoneStep : (overview ? (presetCfg.step || 96) : 4);
   document.getElementById('pathinfo').textContent = 'loading scene…';
-  const s = await loadJSON(`/scene?map=${map}&minx=${cx-half}&miny=${cy-half}&maxx=${cx+half}&maxy=${cy+half}`);
-  buildTerrain(s.terrain); buildNavmesh(s.navmesh); buildWmo(s.wmo||[]); buildNodes(s.nodes);
-  const centreZ = s.terrain.grid.flat().find(v=>v !== null) ?? 0;
-  ctrl.target.copy(to3(cx, centreZ, cy));
-  camera.position.copy(ctrl.target).add(new THREE.Vector3(0, 500, 0));
+  const zoneId = currentZone ? currentZone.id : 0;
+  let s;
+  try{
+    const r = await fetch(`/scene?map=${map}&minx=${cx-half}&miny=${cy-half}&maxx=${cx+half}&maxy=${cy+half}` +
+                          `&step=${sceneStep}&lite=${overview ? 1 : 0}` +
+                          `&nav_stride=1&wmo_cap=120000&zone=${zoneId}`,
+                          {signal: sceneAbort.signal});
+    if(!r.ok){
+      let detail = '';
+      try{ const err = await r.json(); if(err && err.error) detail = ': ' + err.error; }catch(_){}
+      throw new Error('scene: ' + r.status + detail);
+    }
+    s = await r.json();
+  }catch(e){
+    if(e.name !== 'AbortError' && myScene === sceneSeq)
+      document.getElementById('pathinfo').textContent = 'scene load failed: ' + e;
+    return;
+  }
+  if(myScene !== sceneSeq) return;
+  buildTerrain(s.terrain); buildNavmesh(s.navmesh || {polys: []});
+  buildWmo(s.wmo || []); buildNodes(s.nodes || []);
+  const presetZ = presetCfg ? presetCfg.z : undefined;
+  const centerGrid = s.terrain.grid[Math.floor(s.terrain.ny / 2)]?.[Math.floor(s.terrain.nx / 2)];
+  const centreZ = presetZ !== undefined ? presetZ :
+    (centerGrid ?? s.terrain.grid.flat().find(v=>v !== null) ?? 0);
+  ctrl.target.copy(to3(cx, cy, centreZ));
+  // Close default view scaled to the scene; saved cameras below still win.
+  if(currentZone || overview){
+    const dist = Math.max(350, half * (currentZone ? 1.05 : 1.15));
+    camera.position.copy(ctrl.target).add(new THREE.Vector3(0, dist, dist * 0.18));
+  }else{
+    const camDist = Math.max(45, Math.min(110, half * 0.16));
+    camera.position.copy(ctrl.target).add(new THREE.Vector3(0, camDist * 0.9, camDist * 0.45));
+  }
   // Restore a saved default camera for the active preset, if any.
   if(currentPreset){
     try{
@@ -227,6 +404,7 @@ async function loadScene(){
   document.getElementById('pathinfo').textContent =
     `${s.navmesh.polys.length} polys, ${(s.wmo||[]).length} WMO tris, ${s.nodes.length} nodes`;
   poizMap = map; poizBounds = [cx-half, cy-half, cx+half, cy+half];
+  poizZone = zoneId;
   loadPoiz();
 }
 
@@ -285,23 +463,46 @@ function renderLiveProgress(data){
   }
   document.getElementById('pathinfo').textContent = `searching… expanded ${data.expanded}`;
 }
+function stopGeneration(message = 'stopped'){
+  genSeq++;
+  if(liveEs){ liveEs.close(); liveEs = null; }
+  if(pathAbort){ pathAbort.abort(); pathAbort = null; }
+  clearLive();
+  if(message) document.getElementById('pathinfo').textContent = message;
+}
+
 async function generate(){
   if(!A || !B) return;
-  if(liveEs){ liveEs.close(); liveEs = null; }
-  clearLive();
+  stopGeneration(null);
+  const seq = genSeq;
   document.getElementById('pathinfo').textContent = 'generating…';
   if(document.getElementById('live').checked){
-    liveEs = new EventSource('/stream_path?' + buildQuery());
-    liveEs.addEventListener('progress', e=> renderLiveProgress(JSON.parse(e.data)));
-    liveEs.addEventListener('path', e=>{ liveEs.close(); liveEs = null; drawPath(JSON.parse(e.data)); });
-    liveEs.onerror = ()=>{ document.getElementById('pathinfo').textContent = 'stream error'; };
+    const es = new EventSource('/stream_path?' + buildQuery());
+    liveEs = es;
+    es.addEventListener('progress', e=>{
+      if(seq === genSeq && liveEs === es) renderLiveProgress(JSON.parse(e.data));
+    });
+    es.addEventListener('path', e=>{
+      es.close();
+      if(liveEs === es) liveEs = null;
+      if(seq === genSeq) drawPath(JSON.parse(e.data));
+    });
+    es.onerror = ()=>{
+      if(seq !== genSeq || liveEs !== es) return;
+      es.close(); liveEs = null;
+      document.getElementById('pathinfo').textContent = 'stream stopped';
+    };
     return;
   }
+  const ac = new AbortController();
+  pathAbort = ac;
   try{
-    const r = await fetch('/path3d?' + buildQuery()); const out = await r.json();
-    drawPath(out);
+    const r = await fetch('/path3d?' + buildQuery(), {signal: ac.signal});
+    const out = await r.json();
+    if(seq === genSeq && pathAbort === ac){ pathAbort = null; drawPath(out); }
   }catch(e){
-    document.getElementById('pathinfo').textContent = 'generate failed: ' + e;
+    if(e.name !== 'AbortError' && seq === genSeq)
+      document.getElementById('pathinfo').textContent = 'generate failed: ' + e;
   }
 }
 
@@ -381,6 +582,17 @@ const PRESETS = {
   // Travel nodes 121 (Camp Tunkalo) -> 129 (Frozen Mine), ~4,000 yd.
   stormpeaks: {map:571, cx:7260, cy:-1500, size:1400, medium:'air',
     A:[7188.11,-3547.04,827.78], B:[7327.43,465.11,628.23]},
+  // Shadow Hold (Jaedenar, Felwood): multi-level WMO cave with several
+  // quest objectives (5155, 5165, 5203, 5204, 5242, 7623, 7624).
+  shadowhold: {map:1, cx:5090, cy:-520, size:900, medium:'air'},
+  // WMO / multi-level city checks. z is the representative city floor so the
+  // camera starts inside the WMO instead of on the terrain above/below it.
+  stormwind: {map:0, cx:-8820, cy:575, size:1050, z:93, medium:'air'},
+  orgrimmar: {map:1, cx:1742, cy:-4125, size:1380, z:22, medium:'air'},
+  ironforge: {map:0, cx:-4940, cy:-965, size:800, z:502, terrain:false, medium:'air'},
+  undercity: {map:0, cx:1730, cy:355, size:950, z:42, terrain:false, medium:'air'},
+  silvermoon: {map:530, cx:9558, cy:-7188, size:1050, z:16, medium:'air'},
+  exodar: {map:530, cx:-3965, cy:-11722, size:900, z:0, terrain:false, medium:'air'},
   // Elwynn hill line, 800 yd with a 369 yd peak (previous smoke test).
   elwynn: {map:0, cx:-8800, cy:0, size:1200, medium:'air',
     A:[-8800,-400,90], B:[-8800,400,90]},
@@ -389,6 +601,9 @@ const PRESETS = {
     A:[-9000,500,71], B:[-8900,500,71]},
 };
 document.querySelectorAll('[data-preset]').forEach(btn=>btn.onclick = async ()=>{
+  stopGeneration(null);
+  drawPath(null);
+  currentZone = null;
   currentPreset = btn.dataset.preset;
   const p = PRESETS[currentPreset];
   document.getElementById('map').value = p.map;
@@ -397,12 +612,15 @@ document.querySelectorAll('[data-preset]').forEach(btn=>btn.onclick = async ()=>
   document.getElementById('size').value = p.size;
   document.getElementById('medium').value = p.medium;
   document.getElementById('cell').value = p.cell || 4;
-  A = p.A; B = p.B; vias = p.vias || [];
+  const showTerrain = p.terrain !== false;
+  document.getElementById('tTerrain').checked = showTerrain;
+  if(terrainMesh) terrainMesh.visible = showTerrain;
+  A = p.A || null; B = p.B || null; vias = p.vias || [];
   document.getElementById('viaLabel').textContent = vias.map(x=>x.map(n=>n.toFixed(0)).join(',')).join(' -> ');
-  document.getElementById('aLabel').textContent = A.map(v=>v.toFixed(1)).join(', ');
-  document.getElementById('bLabel').textContent = B.map(v=>v.toFixed(1)).join(', ');
+  document.getElementById('aLabel').textContent = A ? A.map(v=>v.toFixed(1)).join(', ') : '—';
+  document.getElementById('bLabel').textContent = B ? B.map(v=>v.toFixed(1)).join(', ') : '—';
   try{ await loadScene(); }catch(e){ document.getElementById('pathinfo').textContent = 'scene load failed: ' + e; return; }
-  generate();
+  if(A && B) generate(); else { clearLive(); drawPath(null); }
 });
 document.getElementById('addVia').onclick = ()=>{
   const v = [+document.getElementById('vx').value, +document.getElementById('vy').value, +document.getElementById('vz').value];
@@ -417,10 +635,11 @@ document.getElementById('saveCam').onclick = ()=>{
     target: ctrl.target.toArray(), position: camera.position.toArray()}));
   document.getElementById('pathinfo').textContent = 'camera saved as default for ' + currentPreset;
 };
-document.getElementById('load').onclick = loadScene;
+document.getElementById('load').onclick = ()=>{ currentZone = null; currentPreset = null; loadScene(); };
 document.getElementById('pick').onclick = (e)=> e.target.classList.toggle('active');
 document.getElementById('generate').onclick = generate;
-document.getElementById('clear').onclick = ()=>{ A=B=null; clearLive(); drawPath(null); };
+document.getElementById('stop').onclick = ()=> stopGeneration('stopped');
+document.getElementById('clear').onclick = ()=>{ A=B=null; stopGeneration(null); drawPath(null); };
 document.getElementById('tTerrain').onchange = e=> terrainMesh && (terrainMesh.visible=e.target.checked);
 document.getElementById('tNav').onchange = e=> gNav.children.forEach(m=>m.visible=e.target.checked);
 document.getElementById('tWmo').onchange = e=> gWmo.children.forEach(m=>m.visible=e.target.checked);
@@ -430,6 +649,25 @@ document.getElementById('annotate').onclick = async ()=>{
   await fetch('/annotate', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({point: B, text: document.getElementById('noteText').value, author: 'viewer'})});
 };
+function renderCaptured(list){
+  gCapture.clear();
+  const geo = new THREE.SphereGeometry(3, 10, 10);
+  const mat = new THREE.MeshBasicMaterial({color: 0x22c55e});
+  for(const c of list||[]){
+    const m = new THREE.Mesh(geo, mat);
+    m.position.copy(to3(c.point[0], c.point[1], c.point[2]));
+    gCapture.add(m);
+  }
+  document.getElementById('captureInfo').textContent = `${(list||[]).length} captured`;
+}
+document.getElementById('captureNode').onclick = async ()=>{
+  const point = worldOfThree(ctrl.target);
+  await fetch('/node_candidate', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({map: poizMap ?? +document.getElementById('map').value, point,
+      preset: currentPreset, note: document.getElementById('noteText').value || ''})});
+};
+document.getElementById('clearCaptured').onclick = ()=> fetch('/node_candidates_clear',
+  {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
 
 function renderAnnotations(list){
   const el = document.getElementById('notes'); el.innerHTML = '';
@@ -481,11 +719,18 @@ function setTracks(stateTracks){
 document.getElementById('tTrack').onchange = e=> gTrack.children.forEach(m=>m.visible=e.target.checked);
 document.getElementById('tPoiz').onchange = e=> gPoiz.visible=e.target.checked;
 document.getElementById('loadPoiz').onclick = loadPoiz;
+document.getElementById('poiFilter').onchange = ()=> buildPoiz(allPoizRows);
+document.querySelectorAll('.tabbtn').forEach(btn=>btn.onclick = ()=>{
+  document.querySelectorAll('.tabbtn').forEach(b=>b.classList.toggle('active', b===btn));
+  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('active', p.id === 'tab-' + btn.dataset.tab));
+});
 
 const es = new EventSource('/events');
 es.onopen = ()=> document.getElementById('conn').textContent = 'connected';
 es.onerror = ()=> document.getElementById('conn').textContent = 'reconnecting…';
-es.addEventListener('state', e=>{ const s=JSON.parse(e.data); drawPath(s.path); allAnnotations = s.annotations||[]; renderAnnotations(allAnnotations); setTracks(s.tracks); });
+es.addEventListener('state', e=>{ const s=JSON.parse(e.data); drawPath(s.path); allAnnotations = s.annotations||[]; renderAnnotations(allAnnotations); setTracks(s.tracks); capturedNodes = s.node_candidates||[]; renderCaptured(capturedNodes); });
+es.addEventListener('node_candidate', e=>{ capturedNodes.push(JSON.parse(e.data).candidate); renderCaptured(capturedNodes); });
+es.addEventListener('node_candidates_clear', ()=>{ capturedNodes = []; renderCaptured(capturedNodes); });
 es.addEventListener('path', e=> drawPath(JSON.parse(e.data).path));
 es.addEventListener('track', e=>{ const d=JSON.parse(e.data); addTrackPoint(d.name, d.map, d.point); });
 es.addEventListener('track_clear', e=>{
@@ -499,15 +744,42 @@ es.addEventListener('track_clear', e=>{
 let allAnnotations = [];
 es.addEventListener('annotation', e=>{ allAnnotations.push(JSON.parse(e.data).annotation); renderAnnotations(allAnnotations); });
 
+// Camera sync: publish orbit focus and camera position to the server so
+// shared viewers (and the agent) can see where this client is looking.
+const worldOfThree = v => [v.x, -v.z, v.y];
+let lastCamKey = '', camBusy = false;
+async function syncCamera(){
+  if(camBusy) return;
+  const target = worldOfThree(ctrl.target), position = worldOfThree(camera.position);
+  const key = [poizMap, currentPreset, ...target.map(v=>v.toFixed(1)), ...position.map(v=>v.toFixed(1))].join('|');
+  if(key === lastCamKey) return;
+  lastCamKey = key; camBusy = true;
+  try{
+    await fetch('/camera', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
+      map: poizMap ?? +document.getElementById('map').value,
+      preset: currentPreset,
+      target, position,
+      distance: camera.position.distanceTo(ctrl.target),
+      bounds: poizBounds,
+      scene: {cx:+document.getElementById('cx').value, cy:+document.getElementById('cy').value,
+              size:+document.getElementById('size').value}
+    })});
+  }catch(e){ lastCamKey = ''; }
+  finally{ camBusy = false; }
+}
+setInterval(syncCamera, 400);
+syncCamera();
+
 let lastT = performance.now();
 (function loop(now){
   requestAnimationFrame(loop);
   moveRig(Math.min(0.1, (now - lastT) / 1000)); lastT = now;
   ctrl.update(); renderer.render(scene, camera);
 })(performance.now());
-// Default view: Uldis (was Elwynn). Restores the last generated path
+// Default view: Shadow Hold (Felwood). Restores the last generated path
 // from /state so a refresh does not lose the line.
-document.querySelector('[data-preset="uldis"]').click();
+document.querySelector('[data-preset="shadowhold"]').click();
+loadZoneCatalog();
 fetch('/state').then(r=>r.json()).then(s=>{ if(s.path) drawPath(s.path); }).catch(()=>{});
 </script>
 </body>
